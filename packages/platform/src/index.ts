@@ -200,9 +200,16 @@ export function createCommandInvocation({ args = [], command, env = process.env 
   return { args, command };
 }
 
+function isNodePackageManagerEntrypoint(execPath: string): boolean {
+  return /\.[cm]?js$/i.test(execPath);
+}
+
 export function createPackageManagerInvocation(args: string[], env: NodeJS.ProcessEnv = process.env): CommandInvocation {
   const execPath = env.npm_execpath;
-  if (execPath) return { args: [execPath, ...args], command: process.execPath };
+  if (execPath) {
+    if (isNodePackageManagerEntrypoint(execPath)) return { args: [execPath, ...args], command: process.execPath };
+    return createCommandInvocation({ args, command: execPath, env });
+  }
   if (process.platform === "win32") {
     return buildCmdShimInvocation("pnpm", args, env);
   }

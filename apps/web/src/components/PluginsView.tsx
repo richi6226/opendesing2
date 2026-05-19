@@ -14,6 +14,7 @@ import {
   refreshPluginMarketplace,
   removePluginMarketplace,
   setPluginMarketplaceTrust,
+  uninstallPlugin,
   type PluginInstallOutcome,
   type PluginShareAction,
   type PluginShareProjectOutcome,
@@ -111,6 +112,7 @@ export function PluginsView({
   const [importOpen, setImportOpen] = useState(false);
   const [pendingApplyId, setPendingApplyId] = useState<string | null>(null);
   const [pendingInstallEntry, setPendingInstallEntry] = useState<string | null>(null);
+  const [pendingUninstallId, setPendingUninstallId] = useState<string | null>(null);
   const [pendingSourceAction, setPendingSourceAction] = useState<string | null>(null);
   const [pendingShareAction, setPendingShareAction] = useState<{
     pluginId: string;
@@ -127,6 +129,7 @@ export function PluginsView({
     action: PluginShareAction;
     actionRecord: InstalledPluginRecord | null;
   } | null>(null);
+  const [uninstallConfirm, setUninstallConfirm] = useState<InstalledPluginRecord | null>(null);
   const [notice, setNotice] = useState<PluginInstallOutcome | { ok: boolean; message: string } | null>(null);
 
   async function refresh() {
@@ -232,6 +235,30 @@ export function PluginsView({
     const actionRecord =
       plugins.find((plugin) => plugin.id === PLUGIN_SHARE_ACTION_PLUGIN_IDS[action]) ?? null;
     setShareConfirm({ sourceRecord: record, action, actionRecord });
+  }
+
+  async function handleUninstallPlugin(record: InstalledPluginRecord) {
+    setPendingUninstallId(record.id);
+    setNotice(null);
+    const ok = await uninstallPlugin(record.id);
+    setPendingUninstallId(null);
+    setUninstallConfirm(null);
+    if (!ok) {
+      setNotice({
+        ok: false,
+        message: `Failed to uninstall ${record.title}. Make sure the daemon is reachable.`,
+      });
+      return;
+    }
+    setActivePlugin((current) =>
+      current?.record.id === record.id ? null : current,
+    );
+    setDetailsRecord((current) => (current?.id === record.id ? null : current));
+    await refresh();
+    setNotice({
+      ok: true,
+      message: `Uninstalled ${record.title}.`,
+    });
   }
 
   async function handleInstallAvailable(plugin: AvailableMarketplacePlugin) {
@@ -341,9 +368,11 @@ export function PluginsView({
             loading={false}
             activePluginId={activePlugin?.record.id ?? null}
             pendingApplyId={pendingApplyId}
+            pendingUninstallId={pendingUninstallId}
             pendingShareAction={pendingShareAction}
             onUse={(record, action) => void handleUsePlugin(record, action)}
             onOpenDetails={setDetailsRecord}
+            onUninstall={setUninstallConfirm}
             onPluginShareAction={(record, action) =>
               requestPluginShareTask(record, action)
             }
@@ -430,6 +459,16 @@ export function PluginsView({
           }
         />
       ) : null}
+      {uninstallConfirm ? (
+        <PluginUninstallConfirmModal
+          record={uninstallConfirm}
+          pending={pendingUninstallId === uninstallConfirm.id}
+          onClose={() => {
+            if (!pendingUninstallId) setUninstallConfirm(null);
+          }}
+          onConfirm={() => void handleUninstallPlugin(uninstallConfirm)}
+        />
+      ) : null}
       {importOpen ? (
         <PluginImportModal
           onClose={() => setImportOpen(false)}
@@ -439,6 +478,95 @@ export function PluginsView({
         />
       ) : null}
     </section>
+  );
+}
+
+function PluginUninstallConfirmModal({
+  record,
+  pending,
+  onClose,
+  onConfirm,
+}: {
+  record: InstalledPluginRecord;
+  pending: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div
+      className="plugin-details-modal-backdrop plugin-uninstall-confirm"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Uninstall ${record.title}`}
+      onClick={(event) => {
+        if (!pending && event.target === event.currentTarget) onClose();
+      }}
+      data-testid="plugin-uninstall-confirm-modal"
+    >
+      <div className="plugin-details-modal plugin-uninstall-confirm__panel">
+        <header className="plugin-details-modal__head">
+          <div className="plugin-details-modal__head-titles">
+            <div className="plugin-details-modal__head-row">
+              <h2 className="plugin-details-modal__title">
+                Uninstall {record.title}
+              </h2>
+              <TrustBadge trust={record.trust} />
+            </div>
+            <div className="plugin-details-modal__meta">
+              <span>{record.sourceKind}</span>
+              <span>· v{record.version}</span>
+              <span>· {record.id}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="plugin-details-modal__close"
+            onClick={onClose}
+            disabled={pending}
+            aria-label="Close uninstall confirmation"
+            title="Close"
+          >
+            <Icon name="close" size={18} />
+          </button>
+        </header>
+
+        <div className="plugin-details-modal__body">
+          <section className="plugin-details-modal__section">
+            <p className="plugin-details-modal__description">
+              This removes the installed plugin from Open Design and deletes
+              its local staged copy. Projects and snapshots that already used
+              this plugin are kept.
+            </p>
+            <div className="plugin-uninstall-confirm__warning">
+              Reinstall from the original source if you need to use this
+              plugin again.
+            </div>
+          </section>
+        </div>
+
+        <footer className="plugin-details-modal__foot">
+          <button
+            type="button"
+            className="plugin-details-modal__secondary"
+            onClick={onClose}
+            disabled={pending}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="plugin-details-modal__danger"
+            onClick={onConfirm}
+            disabled={pending}
+            aria-busy={pending ? 'true' : undefined}
+            data-testid="plugin-uninstall-confirm-submit"
+          >
+            <Icon name={pending ? 'spinner' : 'trash'} size={13} />
+            {pending ? 'Uninstalling…' : 'Uninstall plugin'}
+          </button>
+        </footer>
+      </div>
+    </div>
   );
 }
 

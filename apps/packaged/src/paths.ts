@@ -40,7 +40,8 @@ function resolvePackagedDataRoot(
   const odDataDir = env.OD_DATA_DIR?.trim();
   if (odDataDir) {
     const expanded = expandHomePrefix(odDataDir);
-    return isAbsolute(expanded) || win32.isAbsolute(expanded) ? expanded : resolve(expanded);
+    const overrideRoot = isAbsolute(expanded) || win32.isAbsolute(expanded) ? expanded : resolve(expanded);
+    return join(overrideRoot, "namespaces", namespace, "data");
   }
   return join(config.namespaceBaseRoot, namespace, "data");
 }

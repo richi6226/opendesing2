@@ -23,6 +23,14 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import type { ConnectorDetail, InputFieldSpec, InstalledPluginRecord, McpServerConfig } from '@open-design/contracts';
+import { useI18n, useT } from '../i18n';
+import {
+  localizePluginBriefTemplate,
+  localizePluginDisplayValue,
+  localizePluginInputLabel,
+  localizePluginInputValues,
+  localizePluginPlaceholder,
+} from '../i18n/plugin-content';
 import type { SkillSummary } from '../types';
 import { Icon, type IconName } from './Icon';
 import { PluginInputsForm } from './PluginInputsForm';
@@ -36,7 +44,6 @@ import {
   inlineMentionToken,
   type InlineMentionEntity,
 } from '../utils/inlineMentions';
-import { useT } from '../i18n';
 
 export interface HomeHeroSubmitHandler {
   (): void;
@@ -149,7 +156,7 @@ export const HomeHero = forwardRef<HTMLTextAreaElement, Props>(function HomeHero
   },
   ref,
 ) {
-  const t = useT();
+  const { locale, t } = useI18n();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [mentionTab, setMentionTab] = useState<HomeMentionTab>('all');
   const [hoveredPlugin, setHoveredPlugin] = useState<InstalledPluginRecord | null>(null);
@@ -200,7 +207,7 @@ export const HomeHero = forwardRef<HTMLTextAreaElement, Props>(function HomeHero
     { id: 'plugins', label: t('entry.navPlugins'), count: pluginMatches.length },
     { id: 'skills', label: t('homeHero.skills'), count: skillMatches.length },
     { id: 'mcp', label: 'MCP', count: mcpMatches.length },
-    { id: 'connectors', label: 'Connectors', count: connectorMatches.length },
+    { id: 'connectors', label: t('entry.tabConnectors'), count: connectorMatches.length },
   ];
   const showPlugins = mentionTab === 'all' || mentionTab === 'plugins';
   const showSkills = mentionTab === 'all' || mentionTab === 'skills';
@@ -216,7 +223,7 @@ export const HomeHero = forwardRef<HTMLTextAreaElement, Props>(function HomeHero
             icon: 'sparkles',
             title: plugin.title,
             description: plugin.manifest?.description ?? plugin.id,
-            meta: pendingPluginId === plugin.id ? t('homeHero.applying') : getPluginSourceLabel(plugin),
+            meta: pendingPluginId === plugin.id ? t('homeHero.applying') : getPluginSourceLabel(plugin, t),
             pluginRecord: plugin,
             disabled: pendingPluginId !== null,
             onPick: () => pickPlugin(plugin),
@@ -254,7 +261,7 @@ export const HomeHero = forwardRef<HTMLTextAreaElement, Props>(function HomeHero
     showConnectors
       ? {
           id: 'connectors',
-          label: 'Connectors',
+          label: t('entry.tabConnectors'),
           options: connectorMatches.map((connector) => ({
             id: `connector-${connector.id}`,
             icon: 'link',
@@ -283,6 +290,7 @@ export const HomeHero = forwardRef<HTMLTextAreaElement, Props>(function HomeHero
         connectorOptions,
         selectedPluginContexts,
         skillOptions,
+        t,
       }),
     [
       activePluginRecord,
@@ -293,6 +301,7 @@ export const HomeHero = forwardRef<HTMLTextAreaElement, Props>(function HomeHero
       connectorOptions,
       selectedPluginContexts,
       skillOptions,
+      t,
     ],
   );
   const pluginByMentionId = useMemo(() => {
@@ -302,14 +311,22 @@ export const HomeHero = forwardRef<HTMLTextAreaElement, Props>(function HomeHero
     if (activePluginRecord) map.set(activePluginRecord.id, activePluginRecord);
     return map;
   }, [activePluginRecord, pluginOptions, selectedPluginContexts]);
+  const localizedPluginInputTemplate = useMemo(
+    () => localizePluginBriefTemplate(locale, pluginInputTemplate),
+    [locale, pluginInputTemplate],
+  );
+  const localizedPluginInputValues = useMemo(
+    () => localizePluginInputValues(locale, pluginInputValues, pluginInputFields),
+    [locale, pluginInputFields, pluginInputValues],
+  );
   const promptOverlayParts = useMemo(
     () => buildPromptOverlayParts(
-      pluginInputTemplate,
-      pluginInputValues,
+      localizedPluginInputTemplate,
+      localizedPluginInputValues,
       prompt,
       promptMentionEntities,
     ),
-    [pluginInputTemplate, pluginInputValues, prompt, promptMentionEntities],
+    [localizedPluginInputTemplate, localizedPluginInputValues, prompt, promptMentionEntities],
   );
   const fieldByName = useMemo(
     () => new Map(pluginInputFields.map((field) => [field.name, field])),
@@ -590,6 +607,7 @@ export const HomeHero = forwardRef<HTMLTextAreaElement, Props>(function HomeHero
                         filled={part.filled === true}
                         editable={Boolean(part.key && editableInputNames.has(part.key))}
                         open={part.key === openInlineInputName}
+                        locale={locale}
                         onOpenChange={(open) => setOpenInlineInputName(open ? part.key ?? null : null)}
                       />
                     ) : (
@@ -679,6 +697,7 @@ export const HomeHero = forwardRef<HTMLTextAreaElement, Props>(function HomeHero
             <InlinePromptOptionPopover
               field={openInlineInputField}
               value={pluginInputValues[openInlineInputField.name]}
+              locale={locale}
               onChange={(value) => {
                 onPluginInputValuesChange({
                   ...pluginInputValues,
@@ -813,7 +832,7 @@ export const HomeHero = forwardRef<HTMLTextAreaElement, Props>(function HomeHero
               >
                 <div>
                   <span className="home-hero__plugin-hover-kicker">
-                    {getPluginSourceLabel(hoveredPlugin)}
+                    {getPluginSourceLabel(hoveredPlugin, t)}
                   </span>
                   <strong>{hoveredPlugin.title}</strong>
                   <p>{hoveredPlugin.manifest?.description ?? hoveredPlugin.id}</p>
@@ -1077,6 +1096,7 @@ function buildHomeMentionEntities({
   pluginOptions,
   selectedPluginContexts,
   skillOptions,
+  t,
 }: {
   activePluginRecord: InstalledPluginRecord | null;
   activeSkillId: string | null;
@@ -1086,6 +1106,7 @@ function buildHomeMentionEntities({
   pluginOptions: InstalledPluginRecord[];
   selectedPluginContexts: InstalledPluginRecord[];
   skillOptions: SkillSummary[];
+  t: ReturnType<typeof useT>;
 }): InlineMentionEntity[] {
   const entities: InlineMentionEntity[] = [];
   const pluginSeen = new Set<string>();
@@ -1097,7 +1118,7 @@ function buildHomeMentionEntities({
       kind: 'plugin',
       label: plugin.title,
       token: pluginMentionText(plugin),
-      title: `Plugin: ${plugin.title}`,
+      title: t('homeHero.pluginPrefix', { title: plugin.title }),
     });
   }
   if (activePluginRecord && !pluginSeen.has(activePluginRecord.id)) {
@@ -1106,7 +1127,7 @@ function buildHomeMentionEntities({
       kind: 'plugin',
       label: activePluginRecord.title,
       token: pluginMentionText(activePluginRecord),
-      title: `Plugin: ${activePluginRecord.title}`,
+      title: t('homeHero.pluginPrefix', { title: activePluginRecord.title }),
     });
   }
   const skillSeen = new Set<string>();
@@ -1118,7 +1139,7 @@ function buildHomeMentionEntities({
       kind: 'skill',
       label: skill.name,
       token: inlineMentionToken(skill.name),
-      title: `Skill: ${skill.name}`,
+      title: t('homeHero.skillPrefix', { title: skill.name }),
     });
     if (skill.id !== skill.name) {
       entities.push({
@@ -1126,7 +1147,7 @@ function buildHomeMentionEntities({
         kind: 'skill',
         label: skill.id,
         token: inlineMentionToken(skill.id),
-        title: `Skill: ${skill.name}`,
+        title: t('homeHero.skillPrefix', { title: skill.name }),
       });
     }
   }
@@ -1136,7 +1157,7 @@ function buildHomeMentionEntities({
       kind: 'skill',
       label: activeSkillTitle,
       token: inlineMentionToken(activeSkillTitle),
-      title: `Skill: ${activeSkillTitle}`,
+      title: t('homeHero.skillPrefix', { title: activeSkillTitle }),
     });
   }
   for (const server of mcpOptions) {
@@ -1190,6 +1211,7 @@ function InlineMentionToken({
   text: string;
   onOpenPluginDetails: (record: InstalledPluginRecord) => void;
 }) {
+  const t = useT();
   if (entity.kind === 'plugin' && pluginRecord) {
     return (
       <button
@@ -1199,7 +1221,7 @@ function InlineMentionToken({
         data-testid={`home-hero-prompt-plugin-${pluginRecord.id}`}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => onOpenPluginDetails(pluginRecord)}
-        title={entity.title ?? `Plugin: ${pluginRecord.title}`}
+        title={entity.title ?? t('homeHero.pluginPrefix', { title: pluginRecord.title })}
       >
         {text}
       </button>
@@ -1225,6 +1247,7 @@ interface InlinePromptInputProps {
   editable?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  locale: ReturnType<typeof useI18n>['locale'];
 }
 
 // Render plugin-input placeholders as read-only styled spans. Earlier
@@ -1246,9 +1269,10 @@ function InlinePromptInput({
   editable = false,
   open = false,
   onOpenChange = () => undefined,
+  locale,
 }: InlinePromptInputProps) {
-  const label = field?.label ?? name;
-  const displayValue = formatPromptInputValue(field, value, fallbackText);
+  const label = field ? localizePluginInputLabel(locale, field) : name;
+  const displayValue = formatPromptInputValue(locale, field, value, fallbackText);
   // No aria-label here: the editable control with this label lives in
   // the PluginInputsForm below, and findByLabelText must resolve to one
   // element. The span is decorative — it just highlights where the
@@ -1299,26 +1323,30 @@ function InlinePromptOptionPopover({
   field,
   value,
   onChange,
+  locale,
 }: {
   field: InputFieldSpec;
   value: unknown;
   onChange: (value: unknown) => void;
+  locale: ReturnType<typeof useI18n>['locale'];
 }) {
+  const label = localizePluginInputLabel(locale, field);
+  const note = fieldPopoverNote(field);
   return (
     <div
       className="home-hero__prompt-option-popover"
       data-testid={`home-hero-prompt-option-${field.name}`}
       onMouseDown={(event) => event.stopPropagation()}
     >
-      <span className="home-hero__prompt-option-label">{field.label ?? field.name}</span>
-      {renderInlinePromptEditor(field, value, onChange)}
-      {fieldPopoverNote(field) ? (
+      <span className="home-hero__prompt-option-label">{label}</span>
+      {renderInlinePromptEditor(field, value, onChange, locale)}
+      {note ? (
         <span
           className="home-hero__prompt-option-note"
           data-tone={fieldPopoverNoteTone(field)}
           data-testid={`home-hero-prompt-option-${field.name}-note`}
         >
-          {fieldPopoverNote(field)}
+          {localizePluginPlaceholder(locale, note)}
         </span>
       ) : null}
     </div>
@@ -1329,7 +1357,9 @@ function renderInlinePromptEditor(
   field: InputFieldSpec,
   value: unknown,
   onChange: (value: unknown) => void,
+  locale: ReturnType<typeof useI18n>['locale'],
 ) {
+  const label = localizePluginInputLabel(locale, field);
   if (field.type === 'select' && Array.isArray(field.options)) {
     const optionLabels = optionLabelMap(field);
     return (
@@ -1338,12 +1368,14 @@ function renderInlinePromptEditor(
         value={value === undefined || value === null ? '' : String(value)}
         onChange={(event) => onChange(event.target.value)}
         data-testid={`home-hero-prompt-option-${field.name}-select`}
-        aria-label={field.label ?? field.name}
+        aria-label={label}
       >
-        {field.placeholder ? <option value="">{field.placeholder}</option> : null}
+        {field.placeholder ? (
+          <option value="">{localizePluginPlaceholder(locale, field.placeholder)}</option>
+        ) : null}
         {field.options.map((option) => (
           <option key={option} value={option}>
-            {optionLabels[option] ?? option}
+            {localizePluginDisplayValue(locale, optionLabels[option] ?? option)}
           </option>
         ))}
       </select>
@@ -1355,19 +1387,24 @@ function renderInlinePromptEditor(
       value={value === undefined || value === null ? '' : String(value)}
       onChange={(event) => onChange(event.target.value)}
       data-testid={`home-hero-prompt-option-${field.name}-input`}
-      aria-label={field.label ?? field.name}
+      aria-label={label}
+      placeholder={localizePluginPlaceholder(locale, field.placeholder)}
     />
   );
 }
 
 function formatPromptInputValue(
+  locale: ReturnType<typeof useI18n>['locale'],
   field: InputFieldSpec | null,
   value: unknown,
   fallbackText: string,
 ): string {
-  if (value === undefined || value === null || value === '') return fallbackText;
+  if (value === undefined || value === null || value === '') {
+    return field ? localizePluginPlaceholder(locale, field.placeholder, fallbackText) : fallbackText;
+  }
   const raw = String(value);
-  return field ? optionLabelMap(field)[raw] ?? raw : raw;
+  const optionLabel = field ? optionLabelMap(field)[raw] : undefined;
+  return localizePluginDisplayValue(locale, optionLabel ?? raw);
 }
 
 function optionLabelMap(field: InputFieldSpec): Record<string, string> {
@@ -1477,8 +1514,8 @@ function connectorMatchesQuery(connector: ConnectorDetail, query: string): boole
     .includes(q);
 }
 
-function getPluginSourceLabel(plugin: InstalledPluginRecord): string {
-  return plugin.sourceKind === 'bundled' ? 'Official' : 'My plugin';
+function getPluginSourceLabel(plugin: InstalledPluginRecord, t: ReturnType<typeof useT>): string {
+  return plugin.sourceKind === 'bundled' ? t('homeHero.official') : t('homeHero.myPlugin');
 }
 
 function getPluginQueryPreview(plugin: InstalledPluginRecord): string {
@@ -1567,6 +1604,7 @@ function RailGroup({
       {chips.map((chip) => {
         const isActive = activeChipId === chip.id;
         const isPending = pendingChipId === chip.id;
+        const label = t(chip.labelKey);
         const cls = ['home-hero__rail-chip', `home-hero__rail-chip--${group}`];
         if (isActive) cls.push('is-active');
         if (isPending) cls.push('is-pending');
@@ -1580,42 +1618,13 @@ function RailGroup({
             onClick={() => onPickChip(chip)}
             disabled={pluginsLoading || isPending || pendingPluginId !== null}
             aria-pressed={isActive}
-            title={homeHeroChipTitle(chip, t)}
+            title={chip.hintKey ? t(chip.hintKey) : chip.hint ?? label}
           >
             <Icon name={chip.icon} size={14} className="home-hero__rail-chip-icon" />
-            <span className="home-hero__rail-chip-label">{homeHeroChipLabel(chip.id, t)}</span>
+            <span className="home-hero__rail-chip-label">{label}</span>
           </button>
         );
       })}
     </div>
   );
-}
-
-function homeHeroChipLabel(chipId: string, t: ReturnType<typeof useT>): string {
-  switch (chipId) {
-    case 'prototype': return t('homeHero.chip.prototype');
-    case 'live-artifact': return t('homeHero.chip.liveArtifact');
-    case 'deck': return t('homeHero.chip.deck');
-    case 'image': return t('homeHero.chip.image');
-    case 'video': return t('homeHero.chip.video');
-    case 'hyperframes': return t('homeHero.chip.hyperframes');
-    case 'audio': return t('homeHero.chip.audio');
-    case 'create-plugin': return t('homeHero.chip.createPlugin');
-    case 'figma': return t('homeHero.chip.figma');
-    case 'folder': return t('homeHero.chip.folder');
-    case 'template': return t('homeHero.chip.template');
-    default: return chipId;
-  }
-}
-
-function homeHeroChipTitle(chip: HomeHeroChip, t: ReturnType<typeof useT>): string {
-  switch (chip.id) {
-    case 'live-artifact': return t('homeHero.chip.liveArtifactHint');
-    case 'hyperframes': return t('homeHero.chip.hyperframesHint');
-    case 'create-plugin': return t('homeHero.chip.createPluginHint');
-    case 'figma': return t('homeHero.chip.figmaHint');
-    case 'folder': return t('homeHero.chip.folderHint');
-    case 'template': return t('homeHero.chip.templateHint');
-    default: return homeHeroChipLabel(chip.id, t);
-  }
 }

@@ -84,12 +84,14 @@ export function PluginsHomeSection({
   const showContributionCard =
     contributionTarget !== null &&
     shouldShowContributionCard(filtered.length, selection.category);
+  const sectionTitle = title ?? t('pluginsHome.title');
+  const resolvedEmptyMessage = emptyMessage ?? t('pluginsHome.emptyCatalog');
 
   return (
     <section className="plugins-home" data-testid="plugins-home-section">
       <header className="plugins-home__head">
         <div className="plugins-home__heading">
-          <h2 className="plugins-home__title">{title ?? t('pluginsHome.title')}</h2>
+          <h2 className="plugins-home__title">{sectionTitle}</h2>
           {subtitle ? (
             <p className="plugins-home__subtitle">{subtitle}</p>
           ) : null}
@@ -112,14 +114,14 @@ export function PluginsHomeSection({
         <div className="plugins-home__empty">{t('pluginsHome.loadingCatalog')}</div>
       ) : visiblePlugins.length === 0 ? (
         <div className="plugins-home__empty">
-          {emptyMessage ?? t('pluginsHome.emptyCatalog')}
+          {resolvedEmptyMessage}
         </div>
       ) : (
         <>
           <div
             className="plugins-home__facets"
             role="group"
-            aria-label="Plugin filters"
+            aria-label={t('pluginsHome.filtersAria')}
           >
             <CategoryRow
               options={catalog.category}
@@ -173,10 +175,9 @@ export function PluginsHomeSection({
               ))}
               {showContributionCard && contributionTarget ? (
                 <ContributionCard
-                  label={contributionTarget.label}
+                  label={localizedFacetLabel(contributionTarget, t)}
                   starterPrompt={contributionTarget.starterPrompt}
                   onCreatePlugin={() => onCreatePlugin?.(contributionTarget.starterPrompt)}
-                  t={t}
                 />
               ) : null}
             </div>
@@ -209,13 +210,12 @@ function ContributionCard({
   label,
   starterPrompt,
   onCreatePlugin,
-  t,
 }: {
   label: string;
   starterPrompt: string;
   onCreatePlugin: () => void;
-  t: ReturnType<typeof useT>;
 }) {
+  const t = useT();
   return (
     <article
       role="listitem"
@@ -319,7 +319,7 @@ function CategoryRow({
           <CategoryPill
             key={opt.slug}
             slug={opt.slug}
-            label={opt.label}
+            label={localizedFacetLabel(opt, t)}
             count={opt.count}
             active={selectedSlug === opt.slug}
             onPick={onPick}
@@ -366,7 +366,7 @@ function SubcategoryRow({ parent, options, selectedSlug, onPick }: SubcategoryRo
           <CategoryPill
             key={opt.slug}
             slug={opt.slug}
-            label={opt.label}
+            label={localizedFacetLabel(opt, t)}
             count={opt.count}
             active={selectedSlug === opt.slug}
             onPick={onPick}
@@ -494,4 +494,8 @@ function SearchInput({ value, onChange }: SearchInputProps) {
       ) : null}
     </div>
   );
+}
+
+function localizedFacetLabel(option: FacetOption, t: ReturnType<typeof useT>): string {
+  return pluginFacetLabel(option.slug, option.label, t);
 }

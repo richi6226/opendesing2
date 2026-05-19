@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HomeView } from '../../src/components/HomeView';
+import { I18nProvider } from '../../src/i18n';
 import {
   createPluginAuthoringHandoff,
   createPluginUseHandoff,
@@ -201,6 +202,66 @@ const WEB_PROTOTYPE_APPLY_RESULT = {
       audience: 'product evaluators',
       designSystem: 'the active project design system',
       template: 'the bundled web prototype seed',
+    },
+  },
+};
+
+const NUMBER_DURATION_PLUGIN = {
+  ...DEFAULT_PLUGIN,
+  id: 'example-simple-deck',
+  title: 'Duration parser test',
+  source: '/tmp/duration-parser',
+  fsPath: '/tmp/duration-parser',
+  manifest: {
+    ...DEFAULT_PLUGIN.manifest,
+    name: 'example-simple-deck',
+    title: 'Duration parser test',
+    description: 'Exercise localized number parsing.',
+    od: {
+      kind: 'scenario',
+      taskKind: 'new-generation',
+      useCase: {
+        query: 'Create a {{duration}} HyperFrames launch composition for {{product}} with {{motionStyle}} motion.',
+      },
+      inputs: [
+        {
+          name: 'duration',
+          label: 'Duration',
+          type: 'number',
+          required: true,
+          default: 10,
+        },
+        {
+          name: 'product',
+          label: 'Product',
+          type: 'string',
+          required: true,
+          default: 'AI note app',
+        },
+        {
+          name: 'motionStyle',
+          label: 'Motion style',
+          type: 'string',
+          required: true,
+          default: 'minimal reveal',
+        },
+      ],
+    },
+  },
+};
+
+const NUMBER_DURATION_APPLY_RESULT = {
+  ...AUTHORING_APPLY_RESULT,
+  query: NUMBER_DURATION_PLUGIN.manifest.od.useCase.query,
+  inputs: NUMBER_DURATION_PLUGIN.manifest.od.inputs,
+  appliedPlugin: {
+    ...AUTHORING_APPLY_RESULT.appliedPlugin,
+    snapshotId: 'snap-duration-parser',
+    pluginId: 'example-simple-deck',
+    inputs: {
+      duration: 10,
+      product: 'AI note app',
+      motionStyle: 'minimal reveal',
     },
   },
 };
@@ -480,6 +541,69 @@ describe('HomeView prompt handoff', () => {
     // the structured form below should not duplicate the same fields.
     expect(screen.queryByTestId('plugin-inputs-form')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps localized number inputs numeric when a zh-CN prompt is edited', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      if (typeof url === 'string' && url === '/api/plugins') {
+        return new Response(JSON.stringify({ plugins: [NUMBER_DURATION_PLUGIN] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (typeof url === 'string' && url.includes('/apply')) {
+        return new Response(JSON.stringify(NUMBER_DURATION_APPLY_RESULT), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+    const onSubmit = vi.fn();
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <HomeView
+          projects={[]}
+          onSubmit={onSubmit}
+          onOpenProject={() => undefined}
+          onViewAllProjects={() => undefined}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('home-hero-rail-deck'));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      '/api/plugins/example-simple-deck/apply',
+      expect.anything(),
+    ));
+    const input = screen.getByTestId('home-hero-input') as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(input.value).toContain('10 秒');
+      expect(input.value).toContain('AI note app');
+    });
+
+    fireEvent.change(input, {
+      target: { value: input.value.replace('AI note app', 'AI 客服平台') },
+    });
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        pluginId: 'example-simple-deck',
+        pluginInputs: expect.objectContaining({
+          duration: 10,
+          product: 'AI 客服平台',
+        }),
+      }));
+    });
+    const submitted = onSubmit.mock.calls[0]?.[0] as { pluginInputs?: Record<string, unknown> } | undefined;
+    expect(typeof submitted?.pluginInputs?.duration).toBe('number');
   });
 
   it('applies output-type chips immediately when replacing an existing prompt', async () => {

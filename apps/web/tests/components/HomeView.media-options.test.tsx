@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HomeView } from '../../src/components/HomeView';
+import { I18nProvider } from '../../src/i18n';
 import type { PromptTemplateSummary } from '../../src/types';
 
 const MEDIA_PLUGIN = pluginRecord('od-media-generation', 'Media generation');
@@ -33,6 +34,39 @@ const PROMPT_TEMPLATES: PromptTemplateSummary[] = [
     id: 'hyperframes-caption',
     surface: 'video',
     title: 'HyperFrames captions',
+    summary: 'A caption-led HyperFrames prompt.',
+    category: 'motion',
+    model: 'hyperframes-html',
+    aspect: '16:9',
+    source: { repo: 'heygen-com/hyperframes', license: 'MIT' },
+  },
+];
+
+const ZH_MEDIA_PROMPT_TEMPLATES: PromptTemplateSummary[] = [
+  {
+    id: '3d-stone-staircase-evolution-infographic',
+    surface: 'image',
+    title: '3D Stone Staircase Evolution Infographic',
+    summary: 'A polished product image prompt.',
+    category: 'product',
+    model: 'gpt-image-2',
+    aspect: '16:9',
+    source: { repo: 'open-design/image-prompts', license: 'MIT' },
+  },
+  {
+    id: '3d-animated-boy-building-lego',
+    surface: 'video',
+    title: '3D Animated Boy Building Lego',
+    summary: 'A short reveal video prompt.',
+    category: 'product',
+    model: 'doubao-seedance-2-0-260128',
+    aspect: '16:9',
+    source: { repo: 'open-design/video-prompts', license: 'MIT' },
+  },
+  {
+    id: 'hyperframes-html-in-canvas-iphone-device',
+    surface: 'video',
+    title: 'HyperFrames HTML-in-Canvas: 3D iPhone + MacBook Product Demo',
     summary: 'A caption-led HyperFrames prompt.',
     category: 'motion',
     model: 'hyperframes-html',
@@ -87,6 +121,40 @@ describe('HomeView media composer options', () => {
     expect(screen.getByTestId('home-hero-prompt-slot-model')).toBeTruthy();
     expect(screen.getByTestId('home-hero-prompt-slot-duration')).toBeTruthy();
     expect(screen.queryByTestId('home-hero-prompt-slot-voice')).toBeNull();
+  });
+
+  it('localizes media composer prompt slots in Simplified Chinese', async () => {
+    stubFetch();
+    renderHomeZh({ promptTemplates: ZH_MEDIA_PROMPT_TEMPLATES });
+
+    fireEvent.click(await screen.findByTestId('home-hero-rail-image'));
+    await waitFor(() => expect(screen.getByTestId('home-hero-prompt-slot-template').textContent).toBe('3D 石阶演化信息图'));
+    expect((screen.getByTestId('home-hero-input') as HTMLTextAreaElement).value).toContain(
+      '使用 3D 石阶演化信息图 和 gpt-image-2，以 16:9 生成图片。',
+    );
+
+    fireEvent.click(screen.getByTestId('home-hero-rail-video'));
+    await waitFor(() => expect(screen.getByTestId('home-hero-prompt-slot-template').textContent).toBe('3D 动画男孩搭乐高'));
+    expect(screen.getByTestId('home-hero-prompt-slot-duration').textContent).toBe('5 秒');
+    expect((screen.getByTestId('home-hero-input') as HTMLTextAreaElement).value).toContain(
+      '生成时长 5 秒的视频',
+    );
+
+    fireEvent.click(screen.getByTestId('home-hero-rail-hyperframes'));
+    await waitFor(() => expect(screen.getByTestId('home-hero-prompt-slot-template').textContent).toBe(
+      'HyperFrames HTML 画布：3D iPhone 与 MacBook 产品演示',
+    ));
+    expect((screen.getByTestId('home-hero-input') as HTMLTextAreaElement).value).toContain(
+      '创建时长 10 秒的 HyperFrames 视频',
+    );
+
+    fireEvent.click(screen.getByTestId('home-hero-rail-audio'));
+    await waitFor(() => expect(screen.getByTestId('home-hero-prompt-slot-text').textContent).toBe('用户的需求说明'));
+    expect(screen.getByTestId('home-hero-prompt-slot-audioType').textContent).toBe('语音');
+    expect((screen.getByTestId('home-hero-input') as HTMLTextAreaElement).value).toContain(
+      '把 用户的需求说明 转成时长 10 秒的语音音频',
+    );
+    expect((screen.getByTestId('home-hero-input') as HTMLTextAreaElement).value).not.toContain('seconds');
   });
 
   it('exposes only Speech and Sound effect in the Home Audio workflow', async () => {
@@ -350,6 +418,57 @@ describe('HomeView media composer options', () => {
     });
   });
 
+  it('round-trips localized Audio option labels after textarea edits in Simplified Chinese', async () => {
+    stubFetch({
+      elevenLabsVoices: [
+        { voiceId: 'voice-rachel', name: 'Rachel', category: 'premade' },
+        { voiceId: 'voice-adam', name: 'Adam', category: 'premade' },
+      ],
+    });
+    const onSubmit = vi.fn();
+    renderHomeZh({ onSubmit });
+
+    fireEvent.click(await screen.findByTestId('home-hero-rail-audio'));
+    await openOption('model');
+    fireEvent.change(screen.getByTestId('home-hero-prompt-option-model-select'), {
+      target: { value: 'elevenlabs-v3' },
+    });
+    await waitFor(() => expect(screen.getByTestId('home-hero-prompt-slot-voice').textContent).toBe('Rachel'));
+
+    await openOption('duration');
+    fireEvent.change(screen.getByTestId('home-hero-prompt-option-duration-select'), {
+      target: { value: '30' },
+    });
+    await openOption('voice');
+    fireEvent.change(screen.getByTestId('home-hero-prompt-option-voice-select'), {
+      target: { value: 'voice-adam' },
+    });
+
+    const input = screen.getByTestId('home-hero-input') as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(input.value).toContain('Adam');
+      expect(input.value).toContain('30 秒');
+    });
+    fireEvent.change(input, {
+      target: { value: input.value.replace('用户的需求说明', '欢迎来到 Open Design') },
+    });
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        pluginInputs: expect.objectContaining({
+          duration: 30,
+          voice: 'voice-adam',
+          text: '欢迎来到 Open Design',
+        }),
+        projectMetadata: expect.objectContaining({
+          audioDuration: 30,
+          voice: 'voice-adam',
+        }),
+      }));
+    });
+  });
+
   it('uses the Audio text input as the audio source and plugin subject', async () => {
     stubFetch();
     const onSubmit = vi.fn();
@@ -404,6 +523,14 @@ describe('HomeView media composer options', () => {
 
 function renderHome(overrides: Partial<React.ComponentProps<typeof HomeView>> = {}) {
   return render(<HomeView {...homeProps(overrides)} />);
+}
+
+function renderHomeZh(overrides: Partial<React.ComponentProps<typeof HomeView>> = {}) {
+  return render(
+    <I18nProvider initial="zh-CN">
+      <HomeView {...homeProps(overrides)} />
+    </I18nProvider>,
+  );
 }
 
 function homeProps(overrides: Partial<React.ComponentProps<typeof HomeView>> = {}): React.ComponentProps<typeof HomeView> {

@@ -14,6 +14,7 @@
 
 import { useMemo, useState } from 'react';
 import type { InstalledPluginRecord } from '@open-design/contracts';
+import { useT } from '../../i18n';
 import type { PluginShareAction } from '../../state/projects';
 import { Icon } from '../Icon';
 import { TrustBadge } from '../TrustBadge';
@@ -49,6 +50,7 @@ export function PluginCard({
   onOpenDetails,
   onShareAction,
 }: Props) {
+  const t = useT();
   const [useMenuOpen, setUseMenuOpen] = useState(false);
   const preview = useMemo(() => inferPluginPreview(record), [record]);
   const description = record.manifest?.description ?? '';
@@ -124,11 +126,11 @@ export function PluginCard({
               type="button"
               className="plugins-home__action plugins-home__action--secondary"
               onClick={() => onOpenDetails(record)}
-              aria-label={`View details for ${record.title}`}
+              aria-label={t('pluginsHome.detailsAria', { title: record.title })}
               data-testid={`plugins-home-details-${record.id}`}
             >
               <Icon name="eye" size={12} />
-              <span>Details</span>
+              <span>{t('pluginsHome.details')}</span>
             </button>
             <div
               className={`plugins-home__use-menu${hasQuery ? ' has-options' : ''}`}
@@ -147,7 +149,7 @@ export function PluginCard({
                 aria-busy={isPending ? 'true' : undefined}
                 data-testid={`plugins-home-use-${record.id}`}
               >
-                {isPending ? 'Applying…' : 'Use'}
+                {isPending ? t('pluginsHome.applying') : t('pluginsHome.use')}
               </button>
               {hasQuery ? (
                 <>
@@ -158,7 +160,7 @@ export function PluginCard({
                     disabled={useDisabled}
                     aria-haspopup="menu"
                     aria-expanded={useMenuOpen}
-                    aria-label={`Choose how to use ${record.title}`}
+                    aria-label={t('pluginsHome.chooseUseAria', { title: record.title })}
                     data-testid={`plugins-home-use-menu-${record.id}`}
                   >
                     <Icon name="chevron-down" size={13} />
@@ -167,7 +169,7 @@ export function PluginCard({
                     <div
                       className="plugins-home__use-menu-list"
                       role="menu"
-                      aria-label={`Use options for ${record.title}`}
+                      aria-label={t('pluginsHome.useOptionsAria', { title: record.title })}
                     >
                       <button
                         type="button"
@@ -177,7 +179,7 @@ export function PluginCard({
                         onClick={() => pickUseAction('use')}
                         data-testid={`plugins-home-use-context-${record.id}`}
                       >
-                        Use
+                        {t('pluginsHome.use')}
                       </button>
                       <button
                         type="button"
@@ -187,7 +189,7 @@ export function PluginCard({
                         onClick={() => pickUseAction('use-with-query')}
                         data-testid={`plugins-home-use-with-query-${record.id}`}
                       >
-                        Use with query
+                        {t('pluginsHome.useWithQuery')}
                       </button>
                     </div>
                   ) : null}
@@ -198,7 +200,7 @@ export function PluginCard({
           {onShareAction ? (
             <div
               className="plugins-home__share-actions"
-              aria-label={`Share ${record.title}`}
+              aria-label={t('pluginsHome.shareAria', { title: record.title })}
             >
               <button
                 type="button"
@@ -206,15 +208,15 @@ export function PluginCard({
                 onClick={() => onShareAction(record, 'publish-github')}
                 disabled={pendingAny || shareBusy}
                 aria-busy={sharePendingAction === 'publish-github' ? 'true' : undefined}
-                aria-label={`Publish ${record.title} as a GitHub repository`}
-                title="Publish plugin as a GitHub repository"
+                aria-label={t('pluginsHome.publishGithubAria', { title: record.title })}
+                title={t('pluginsHome.publishGithubTitle')}
                 data-testid={`plugins-home-publish-github-${record.id}`}
               >
                 <Icon
                   name={sharePendingAction === 'publish-github' ? 'spinner' : 'github'}
                   size={12}
                 />
-                <span>{sharePendingAction === 'publish-github' ? 'Starting…' : 'Publish'}</span>
+                <span>{sharePendingAction === 'publish-github' ? t('pluginsHome.starting') : t('pluginsHome.publish')}</span>
               </button>
               <button
                 type="button"
@@ -222,15 +224,15 @@ export function PluginCard({
                 onClick={() => onShareAction(record, 'contribute-open-design')}
                 disabled={pendingAny || shareBusy}
                 aria-busy={sharePendingAction === 'contribute-open-design' ? 'true' : undefined}
-                aria-label={`Contribute ${record.title} to Open Design`}
-                title="Contribute plugin to Open Design with a pull request"
+                aria-label={t('pluginsHome.contributeAria', { title: record.title })}
+                title={t('pluginsHome.contributeTitle')}
                 data-testid={`plugins-home-contribute-open-design-${record.id}`}
               >
                 <Icon
                   name={sharePendingAction === 'contribute-open-design' ? 'spinner' : 'share'}
                   size={12}
                 />
-                <span>{sharePendingAction === 'contribute-open-design' ? 'Starting…' : 'Contribute'}</span>
+                <span>{sharePendingAction === 'contribute-open-design' ? t('pluginsHome.starting') : t('pluginsHome.contribute')}</span>
               </button>
             </div>
           ) : null}

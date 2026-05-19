@@ -876,29 +876,20 @@ export function registerChatRoutes(app: Express, ctx: RegisterChatRoutesDeps) {
       payloadMessages.unshift({ role: 'system', content: systemPrompt });
     }
 
+    const effectiveMaxTokens =
+      typeof maxTokens === 'number' && maxTokens > 0 ? maxTokens : 8192;
     const payload = {
       ...(usesVersionedOpenAIPath ? { model } : {}),
       messages: payloadMessages,
-      ...(usesVersionedOpenAIPath
-        ? buildOpenAIChatTokenParam(
-            model,
-            typeof maxTokens === 'number' && maxTokens > 0 ? maxTokens : 8192,
-          )
-        : buildLegacyMaxTokensParam(
-            typeof maxTokens === 'number' && maxTokens > 0 ? maxTokens : 8192,
-          )),
+      ...buildLegacyMaxTokensParam(effectiveMaxTokens),
       stream: true,
     };
-    const retryPayload = usesVersionedOpenAIPath
-      ? null
-      : {
-          ...(usesVersionedOpenAIPath ? { model } : {}),
-          messages: payloadMessages,
-          ...buildMaxCompletionTokensParam(
-            typeof maxTokens === 'number' && maxTokens > 0 ? maxTokens : 8192,
-          ),
-          stream: true,
-        };
+    const retryPayload = {
+      ...(usesVersionedOpenAIPath ? { model } : {}),
+      messages: payloadMessages,
+      ...buildMaxCompletionTokensParam(effectiveMaxTokens),
+      stream: true,
+    };
 
     const sse = createSseResponse(res);
     sse.send('start', { model });
@@ -919,12 +910,11 @@ export function registerChatRoutes(app: Express, ctx: RegisterChatRoutesDeps) {
       if (!response.ok) {
         let errorText = await response.text();
         if (
-          retryPayload &&
           response.status === 400 &&
           isUnsupportedMaxTokensError(errorText)
         ) {
           console.warn(
-            `[proxy:azure] retrying deployment request with max_completion_tokens deployment=${model}`,
+            `[proxy:azure] retrying request with max_completion_tokens deployment=${model}`,
           );
           response = await fetch(url, {
             ...requestInit,
@@ -937,15 +927,15 @@ export function registerChatRoutes(app: Express, ctx: RegisterChatRoutesDeps) {
           }
         }
         if (!response.ok) {
-        console.error(
-          `[proxy:azure] upstream error: ${response.status} ${redactAuthTokens(errorText)}`,
-        );
-        sendProxyError(sse, `Upstream error: ${response.status}`, {
-          code: proxyErrorCode(response.status),
-          details: errorText,
-          retryable: response.status === 429 || response.status >= 500,
-        });
-        return sse.end();
+          console.error(
+            `[proxy:azure] upstream error: ${response.status} ${redactAuthTokens(errorText)}`,
+          );
+          sendProxyError(sse, `Upstream error: ${response.status}`, {
+            code: proxyErrorCode(response.status),
+            details: errorText,
+            retryable: response.status === 429 || response.status >= 500,
+          });
+          return sse.end();
         }
       }
 

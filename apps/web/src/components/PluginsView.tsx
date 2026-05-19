@@ -22,6 +22,7 @@ import {
   type PluginMarketplace,
   type PluginMarketplaceMutationOutcome,
   type PluginMarketplaceTrust,
+  type PluginUninstallOutcome,
   uploadPluginFolder,
   uploadPluginZip,
 } from '../state/projects';
@@ -130,7 +131,7 @@ export function PluginsView({
     actionRecord: InstalledPluginRecord | null;
   } | null>(null);
   const [uninstallConfirm, setUninstallConfirm] = useState<InstalledPluginRecord | null>(null);
-  const [notice, setNotice] = useState<PluginInstallOutcome | { ok: boolean; message: string } | null>(null);
+  const [notice, setNotice] = useState<PluginInstallOutcome | PluginUninstallOutcome | { ok: boolean; message: string } | null>(null);
 
   async function refresh() {
     setLoading(true);
@@ -240,13 +241,17 @@ export function PluginsView({
   async function handleUninstallPlugin(record: InstalledPluginRecord) {
     setPendingUninstallId(record.id);
     setNotice(null);
-    const ok = await uninstallPlugin(record.id);
+    const outcome = await uninstallPlugin(record.id);
     setPendingUninstallId(null);
     setUninstallConfirm(null);
-    if (!ok) {
+    if (!outcome.ok) {
       setNotice({
         ok: false,
-        message: `Failed to uninstall ${record.title}. Make sure the daemon is reachable.`,
+        warnings: outcome.warnings,
+        message:
+          outcome.message
+            ? `Failed to uninstall ${record.title}. ${outcome.message}`
+            : `Failed to uninstall ${record.title}. Make sure the daemon is reachable.`,
       });
       return;
     }
@@ -257,7 +262,10 @@ export function PluginsView({
     await refresh();
     setNotice({
       ok: true,
-      message: `Uninstalled ${record.title}.`,
+      warnings: outcome.warnings,
+      message: outcome.warnings.length > 0
+        ? `Uninstalled ${record.title}, but cleanup was incomplete.`
+        : `Uninstalled ${record.title}.`,
     });
   }
 
@@ -744,16 +752,19 @@ function StatCard({ label, value }: { label: string; value: number }) {
 function Notice({
   outcome,
 }: {
-  outcome: PluginInstallOutcome | { ok: boolean; message: string };
+  outcome: PluginInstallOutcome | PluginUninstallOutcome | { ok: boolean; message: string };
 }) {
   const warnings = 'warnings' in outcome ? outcome.warnings : [];
   const log = 'log' in outcome ? outcome.log : [];
+  const tone = outcome.ok ? (warnings.length > 0 ? 'is-warning' : 'is-success') : 'is-error';
   return (
-    <div className={`plugins-view__notice${outcome.ok ? ' is-success' : ' is-error'}`} role="status">
+    <div className={`plugins-view__notice ${tone}`} role="status">
       <div>{outcome.message}</div>
       {warnings.length > 0 ? (
         <div className="plugins-view__notice-sub">
-          {warnings.length} warning{warnings.length === 1 ? '' : 's'}
+          {warnings.map((warning, idx) => (
+            <div key={`${warning}-${idx}`}>{warning}</div>
+          ))}
         </div>
       ) : null}
       {log.length > 0 ? (

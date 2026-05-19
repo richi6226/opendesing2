@@ -114,4 +114,121 @@ describe('PluginsView uninstall', () => {
     });
     expect(screen.getByText('Uninstalled Fixture Plugin.')).toBeTruthy();
   });
+
+  it('surfaces daemon cleanup warnings after a partial uninstall', async () => {
+    const plugin = makePlugin('fixture-plugin', 'Fixture Plugin');
+    let uninstalled = false;
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = input.toString();
+
+      if (url === '/api/plugins' && (!init || init.method === undefined)) {
+        return new Response(JSON.stringify({ plugins: uninstalled ? [] : [plugin] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      if (url === '/api/plugins/fixture-plugin/uninstall' && init?.method === 'POST') {
+        uninstalled = true;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            warning: 'Folder /tmp/fixture-plugin removal failed: permission denied',
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
+      }
+
+      if (url === '/api/marketplaces' && (!init || init.method === undefined)) {
+        return new Response(JSON.stringify({ marketplaces: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('IntersectionObserver', class {
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    });
+
+    render(<PluginsView />);
+
+    fireEvent.click(await screen.findByRole('button', {
+      name: 'Uninstall Fixture Plugin',
+    }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Uninstall plugin' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Fixture Plugin')).toBeNull();
+    });
+    expect(
+      screen.getByText('Uninstalled Fixture Plugin, but cleanup was incomplete.'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Folder /tmp/fixture-plugin removal failed: permission denied'),
+    ).toBeTruthy();
+    expect(screen.queryByText('Uninstalled Fixture Plugin.')).toBeNull();
+  });
+
+  it('shows daemon error bodies when uninstall fails', async () => {
+    const plugin = makePlugin('fixture-plugin', 'Fixture Plugin');
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = input.toString();
+
+      if (url === '/api/plugins' && (!init || init.method === undefined)) {
+        return new Response(JSON.stringify({ plugins: [plugin] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      if (url === '/api/plugins/fixture-plugin/uninstall' && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            error: 'plugin not found',
+            warning: 'Registry row was already missing',
+          }),
+          {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+            statusText: 'Not Found',
+          },
+        );
+      }
+
+      if (url === '/api/marketplaces' && (!init || init.method === undefined)) {
+        return new Response(JSON.stringify({ marketplaces: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('IntersectionObserver', class {
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    });
+
+    render(<PluginsView />);
+
+    fireEvent.click(await screen.findByRole('button', {
+      name: 'Uninstall Fixture Plugin',
+    }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Uninstall plugin' }));
+
+    expect(await screen.findByText('Failed to uninstall Fixture Plugin. plugin not found')).toBeTruthy();
+    expect(screen.getByText('Registry row was already missing')).toBeTruthy();
+    expect(screen.queryByText('Make sure the daemon is reachable.')).toBeNull();
+    expect(screen.getAllByText('Fixture Plugin').length).toBeGreaterThan(0);
+  });
 });

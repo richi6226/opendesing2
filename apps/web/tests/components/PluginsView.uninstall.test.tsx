@@ -62,7 +62,7 @@ describe('PluginsView uninstall', () => {
         });
       }
 
-      if (url === '/api/plugin-marketplaces' && (!init || init.method === undefined)) {
+      if (url === '/api/marketplaces' && (!init || init.method === undefined)) {
         return new Response(JSON.stringify({ marketplaces: [] }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
@@ -98,6 +98,16 @@ describe('PluginsView uninstall', () => {
         '/api/plugins/fixture-plugin/uninstall',
         { method: 'POST' },
       );
+    });
+    const uninstallCallIndex = fetchMock.mock.calls.findIndex(([input, init]) => (
+      input.toString() === '/api/plugins/fixture-plugin/uninstall' && init?.method === 'POST'
+    ));
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([input, init], index) => (
+        index > uninstallCallIndex
+        && input.toString() === '/api/marketplaces'
+        && (!init || init.method === undefined)
+      ))).toBe(true);
     });
     await waitFor(() => {
       expect(screen.queryByText('Fixture Plugin')).toBeNull();

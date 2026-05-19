@@ -21,6 +21,7 @@ import {
   type ChatComposerHandle,
   type ChatSendMeta,
 } from './ChatComposer';
+import { ChatErrorNotice, type ChatErrorNoticeValue } from './ChatErrorNotice';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { Icon } from './Icon';
 
@@ -206,7 +207,7 @@ function pickStarters(
 interface Props {
   messages: ChatMessage[];
   streaming: boolean;
-  error: string | null;
+  error: ChatErrorNoticeValue | null;
   projectId: string | null;
   projectFiles: ProjectFile[];
   hasActiveDesignSystem?: boolean;
@@ -831,7 +832,7 @@ export function ChatPane({
                   </Fragment>
                 );
               })}
-              {error ? <div className="msg error">{error}</div> : null}
+              {error ? <ChatErrorNotice error={error} className="msg error" /> : null}
             </div>
             {/* Always mounted so the CSS transition can play in both
                 directions; the `chat-jump-btn-active` class flips the

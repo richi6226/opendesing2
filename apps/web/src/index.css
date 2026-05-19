@@ -431,7 +431,12 @@ textarea { resize: vertical; font-family: inherit; }
 }
 .od-select-option.selected {
   color: var(--text);
+  background: color-mix(in srgb, var(--selected) 9%, var(--bg-subtle));
   font-weight: 600;
+}
+.od-select-option.selected:hover:not(:disabled),
+.od-select-option.selected.active:not(:disabled) {
+  background: color-mix(in srgb, var(--selected) 13%, var(--bg-subtle));
 }
 .od-select-option:disabled {
   opacity: 0.45;
@@ -2829,7 +2834,10 @@ a.avatar-item:visited {
    narrow viewports. The kicker/title/subtitle should keep their
    normal width but reserve right-side gutter for the chrome. */
 .modal-settings .modal-head {
+  position: relative;
+  z-index: 2;
   padding-right: calc(var(--modal-padding) + 56px);
+  background: var(--bg);
 }
 
 /* Compact settings header: place subtitle on the same line as the h2
@@ -3161,6 +3169,8 @@ a.avatar-item:visited {
   display: none;
 }
 .settings-content {
+  position: relative;
+  z-index: 1;
   min-width: 0;
   min-height: 0;
   /* Top inset matches `.settings-sidebar`'s `padding-top: 16` so the first

@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve, win32 } from "node:path";
 
 import { APP_KEYS } from "@open-design/sidecar-proto";
 
@@ -21,9 +22,33 @@ export type PackagedNamespacePaths = {
   webIdentityPath: string;
 };
 
+const HOME_BARE_TOKENS = new Set(["~", "$HOME", "${HOME}"]);
+const HOME_PREFIX_RE = /^(~|\$\{HOME\}|\$HOME)[/\\](.*)$/;
+
+function expandHomePrefix(raw: string): string {
+  if (HOME_BARE_TOKENS.has(raw)) return homedir();
+  const match = HOME_PREFIX_RE.exec(raw);
+  if (match) return join(homedir(), match[2] ?? "");
+  return raw;
+}
+
+function resolvePackagedDataRoot(
+  config: Pick<PackagedConfig, "namespaceBaseRoot">,
+  namespace: string,
+  env: NodeJS.ProcessEnv = {},
+): string {
+  const odDataDir = env.OD_DATA_DIR?.trim();
+  if (odDataDir) {
+    const expanded = expandHomePrefix(odDataDir);
+    return isAbsolute(expanded) || win32.isAbsolute(expanded) ? expanded : resolve(expanded);
+  }
+  return join(config.namespaceBaseRoot, namespace, "data");
+}
+
 export function resolvePackagedNamespacePaths(
   config: PackagedConfig,
   namespace = config.namespace,
+  env: NodeJS.ProcessEnv = {},
 ): PackagedNamespacePaths {
   const namespaceRoot = join(config.namespaceBaseRoot, namespace);
 
@@ -31,7 +56,7 @@ export function resolvePackagedNamespacePaths(
     cacheRoot: join(namespaceRoot, "cache"),
     desktopIdentityPath: join(namespaceRoot, "runtime", "desktop-root.json"),
     desktopLogPath: join(namespaceRoot, "logs", APP_KEYS.DESKTOP, "latest.log"),
-    dataRoot: join(namespaceRoot, "data"),
+    dataRoot: resolvePackagedDataRoot(config, namespace, env),
     desktopLogsRoot: join(namespaceRoot, "logs", APP_KEYS.DESKTOP),
     electronSessionDataRoot: join(namespaceRoot, "user-data", "session"),
     electronUserDataRoot: join(namespaceRoot, "user-data"),

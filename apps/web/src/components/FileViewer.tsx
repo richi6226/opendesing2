@@ -59,7 +59,7 @@ import {
   requestPreviewSnapshot,
 } from '../runtime/exports';
 import { buildReactComponentSrcdoc } from '../runtime/react-component';
-import { buildLazySrcdocTransport, buildSrcdoc } from '../runtime/srcdoc';
+import { buildSrcdoc, type SrcdocPreviewNavigation } from '../runtime/srcdoc';
 import {
   hasUrlModeBridge,
   htmlNeedsSandboxShim,
@@ -120,6 +120,9 @@ export type ManualEditPendingStyleSave = {
 };
 type PreviewViewportId = 'desktop' | 'tablet' | 'mobile';
 type PreviewCanvasSize = { width: number; height: number };
+type PreviewNavigationState = SrcdocPreviewNavigation & {
+  capturedAt: number;
+};
 type PreviewViewportPreset = {
   id: PreviewViewportId;
   width: number | null;
@@ -3566,6 +3569,8 @@ function HtmlViewer({
     canvasTop: 0,
   });
   const previewScrollRequestAtRef = useRef(0);
+  const previewNavigationRef = useRef<PreviewNavigationState | null>(null);
+  const previewNavigationRestoreRef = useRef<PreviewNavigationState | null>(null);
   const dcViewportRef = useRef({
     x: 0,
     y: 0,
@@ -3672,6 +3677,31 @@ function HtmlViewer({
     () => (typeof window === 'undefined' ? false : parseForceInline(window.location.search)),
     [],
   );
+  const requestPreviewNavigationState = useCallback(() => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ type: 'od:preview-navigation-request' }, '*');
+    } catch {}
+  }, []);
+  const capturePreviewNavigationState = useCallback(() => {
+    requestPreviewNavigationState();
+    previewNavigationRestoreRef.current = previewNavigationRef.current;
+  }, [requestPreviewNavigationState]);
+  const restorePreviewNavigationState = useCallback((navigation: PreviewNavigationState | null) => {
+    if (!navigation) return;
+    const post = () => {
+      if (previewNavigationRestoreRef.current !== navigation) return;
+      const frame = srcDocPreviewIframeRef.current;
+      const srcdocActive = frame?.getAttribute('data-od-active') === 'true' || iframeRef.current === frame;
+      if (!frame?.contentWindow || !srcdocActive) return;
+      frame.contentWindow.postMessage({
+        type: 'od:preview-navigation-restore',
+        ...navigation,
+      }, '*');
+    };
+    post();
+    window.setTimeout(post, 80);
+    window.setTimeout(post, 260);
+  }, []);
   const [activeCommentTarget, setActiveCommentTarget] = useState<PreviewCommentSnapshot | null>(null);
   const [hoveredCommentTarget, setHoveredCommentTarget] = useState<PreviewCommentSnapshot | null>(null);
   const [hoveredPodMemberId, setHoveredPodMemberId] = useState<string | null>(null);
@@ -3940,7 +3970,7 @@ function HtmlViewer({
     forceInline: forceInline || needsSandboxShim,
   });
   const basePreviewSrcUrl = useMemo(
-    () => `${projectRawUrl(projectId, file.name)}?v=${Math.round(file.mtime)}&r=${reloadKey}`,
+    () => `${projectRawUrl(projectId, file.name)}?v=${Math.round(file.mtime)}&r=${reloadKey}&odPreviewNav=1`,
     [projectId, file.name, file.mtime, reloadKey],
   );
   const [previewSrcUrl, setPreviewSrcUrl] = useState(basePreviewSrcUrl);
@@ -3952,6 +3982,8 @@ function HtmlViewer({
     : basePreviewSrcUrl;
   useEffect(() => {
     setPreviewSrcUrl(basePreviewSrcUrl);
+    previewNavigationRef.current = null;
+    previewNavigationRestoreRef.current = null;
   }, [basePreviewSrcUrl]);
   useEffect(() => {
     iframeRef.current = useUrlLoadPreview ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
@@ -3988,14 +4020,23 @@ function HtmlViewer({
       deck: effectiveDeck,
       baseHref: projectRawUrl(projectId, baseDirFor(file.name)),
       initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
+      initialNavigation: previewNavigationRestoreRef.current,
       selectionBridge: true,
       editBridge: manualEditMode,
       paletteBridge: true,
       initialPalette: selectedPalette,
     }) : ''),
-    [previewSource, effectiveDeck, projectId, file.name, previewStateKey, manualEditMode, selectedPalette],
+    [
+      previewSource,
+      effectiveDeck,
+      projectId,
+      file.name,
+      previewStateKey,
+      previewNavigationRestoreRef.current?.capturedAt,
+      manualEditMode,
+      selectedPalette,
+    ],
   );
-  const lazySrcDocTransport = useMemo(() => buildLazySrcdocTransport(), []);
   const [hasLazySrcDocTransport, setHasLazySrcDocTransport] = useState(useUrlLoadPreview);
   const [srcDocTransportResetKey, setSrcDocTransportResetKey] = useState(0);
   const wasUrlLoadPreviewRef = useRef(useUrlLoadPreview);
@@ -4003,14 +4044,22 @@ function HtmlViewer({
     if (useUrlLoadPreview) setHasLazySrcDocTransport(true);
   }, [useUrlLoadPreview]);
   const useLazySrcDocTransport = useUrlLoadPreview || hasLazySrcDocTransport;
-  const srcDocTransportContent = useLazySrcDocTransport ? lazySrcDocTransport : srcDoc;
+  const srcDocTransportSrc = useLazySrcDocTransport
+    ? `${basePreviewSrcUrl}&odSrcdocTransport=1`
+    : undefined;
+  const srcDocTransportContent = useLazySrcDocTransport ? undefined : srcDoc;
   const urlTransportSrc = useUrlLoadPreview ? activePreviewSrcUrl : 'about:blank';
   const activateSrcDocTransport = useCallback((target: HTMLIFrameElement | null = srcDocPreviewIframeRef.current) => {
     const win = target?.contentWindow;
     if (!win || !srcDoc || useUrlLoadPreview || !useLazySrcDocTransport) return false;
-    if (activatedSrcDocTransportHtmlRef.current === srcDoc) return false;
-    win.postMessage({ type: 'od:srcdoc-transport-activate', html: srcDoc }, '*');
-    activatedSrcDocTransportHtmlRef.current = srcDoc;
+    const transportKey = `${srcDoc}\n${previewNavigationRestoreRef.current?.capturedAt ?? 0}`;
+    if (activatedSrcDocTransportHtmlRef.current === transportKey) return false;
+    win.postMessage({
+      type: 'od:srcdoc-transport-activate',
+      html: srcDoc,
+      navigation: previewNavigationRestoreRef.current,
+    }, '*');
+    activatedSrcDocTransportHtmlRef.current = transportKey;
     return true;
   }, [srcDoc, useLazySrcDocTransport, useUrlLoadPreview]);
   useEffect(() => {
@@ -4055,6 +4104,28 @@ function HtmlViewer({
         canvasLeft: Number(data.canvasLeft || 0),
         canvasTop: Number(data.canvasTop || 0),
       };
+    }
+    function onNavigationMessage(ev: MessageEvent) {
+      if (!isOurPreviewIframeSource(ev.source)) return;
+      const data = ev.data as {
+        type?: string;
+        href?: unknown;
+        pathname?: unknown;
+        search?: unknown;
+        hash?: unknown;
+        state?: unknown;
+      } | null;
+      if (!data || data.type !== 'od:preview-navigation') return;
+      previewNavigationRef.current = {
+        href: typeof data.href === 'string' ? data.href : '',
+        pathname: typeof data.pathname === 'string' ? data.pathname : '',
+        search: typeof data.search === 'string' ? data.search : '',
+        hash: typeof data.hash === 'string' ? data.hash : '',
+        state: data.state,
+        capturedAt: Date.now(),
+      };
+      previewNavigationRestoreRef.current = previewNavigationRef.current;
+      restorePreviewNavigationState(previewNavigationRef.current);
     }
     function onRestoreRequest(ev: MessageEvent) {
       if (!isOurPreviewIframeSource(ev.source)) return;
@@ -4110,14 +4181,16 @@ function HtmlViewer({
       }
     }
     window.addEventListener('message', onMessage);
+    window.addEventListener('message', onNavigationMessage);
     window.addEventListener('message', onRestoreRequest);
     window.addEventListener('message', onDcViewportMessage);
     return () => {
       window.removeEventListener('message', onMessage);
+      window.removeEventListener('message', onNavigationMessage);
       window.removeEventListener('message', onRestoreRequest);
       window.removeEventListener('message', onDcViewportMessage);
     };
-  }, [isActivePreviewIframeSource, isOurPreviewIframeSource]);
+  }, [isActivePreviewIframeSource, isOurPreviewIframeSource, restorePreviewNavigationState]);
 
   useEffect(() => {
     if (!effectiveDeck) {
@@ -5212,6 +5285,7 @@ function HtmlViewer({
   }
 
   function activateBoard(nextTool?: BoardTool) {
+    capturePreviewNavigationState();
     setMode('preview');
     setBoardMode(true);
     if (nextTool) setBoardTool(nextTool);
@@ -5514,7 +5588,10 @@ function HtmlViewer({
                   title="Tweaks"
                   aria-haspopup="dialog"
                   aria-expanded={palettePopoverOpen}
-                  onClick={() => setPalettePopoverOpen((v) => !v)}
+                  onClick={() => {
+                    if (!palettePopoverOpen) capturePreviewNavigationState();
+                    setPalettePopoverOpen((v) => !v);
+                  }}
                 >
                   <Icon name="tweaks" size={13} />
                   <span>Tweaks</span>
@@ -5536,8 +5613,14 @@ function HtmlViewer({
                 <PaletteTweaks
                   open={palettePopoverOpen}
                   selected={selectedPalette}
-                  onChange={setSelectedPalette}
-                  onPreview={setPreviewPalette}
+                  onChange={(palette) => {
+                    if (palette) capturePreviewNavigationState();
+                    setSelectedPalette(palette);
+                  }}
+                  onPreview={(palette) => {
+                    if (palette) capturePreviewNavigationState();
+                    setPreviewPalette(palette);
+                  }}
                   onClose={() => setPalettePopoverOpen(false)}
                 />
               </div>
@@ -5554,6 +5637,7 @@ function HtmlViewer({
                     return;
                   }
                   const activateDraw = () => {
+                    capturePreviewNavigationState();
                     setBoardMode(false);
                     clearBoardComposer();
                     setInspectMode(false);
@@ -5583,6 +5667,7 @@ function HtmlViewer({
             aria-pressed={boardMode}
             onClick={() => {
               capturePreviewScrollPosition();
+              capturePreviewNavigationState();
               if (boardMode) {
                 setBoardMode(false);
                 clearBoardComposer();
@@ -5641,6 +5726,7 @@ function HtmlViewer({
             title="Inspect"
             aria-pressed={inspectMode}
             onClick={() => {
+              capturePreviewNavigationState();
               setInspectMode((v) => {
                 const next = !v;
                 if (next) {
@@ -5666,6 +5752,7 @@ function HtmlViewer({
             aria-pressed={manualEditMode}
             onClick={() => {
               capturePreviewScrollPosition();
+              capturePreviewNavigationState();
               if (!manualEditMode) {
                 setBoardMode(false);
                 clearBoardComposer();
@@ -6018,6 +6105,7 @@ function HtmlViewer({
                       tabIndex={useUrlLoadPreview ? -1 : 0}
                       title={file.name}
                       sandbox="allow-scripts allow-downloads"
+                      src={srcDocTransportSrc}
                       srcDoc={srcDocTransportContent}
                       onLoad={() => {
                         const frame = srcDocPreviewIframeRef.current;

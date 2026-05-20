@@ -25,12 +25,21 @@ export type SrcdocOptions = {
   deck?: boolean;
   baseHref?: string;
   initialSlideIndex?: number;
+  initialNavigation?: SrcdocPreviewNavigation | null;
   commentBridge?: boolean;
   inspectBridge?: boolean;
   selectionBridge?: boolean;
   editBridge?: boolean;
   paletteBridge?: boolean;
   initialPalette?: string | null;
+};
+
+export type SrcdocPreviewNavigation = {
+  href?: string;
+  pathname?: string;
+  search?: string;
+  hash?: string;
+  state?: unknown;
 };
 
 export function buildSrcdoc(
@@ -53,7 +62,8 @@ export function buildSrcdoc(
   const withSourcePaths = options.editBridge ? annotateManualEditSourcePaths(withOdIds) : withOdIds;
   const withBase = options.baseHref ? injectBaseHref(withSourcePaths, options.baseHref) : withSourcePaths;
   const withShim = injectSandboxShim(withBase);
-  const withDeck = options.deck ? injectDeckBridge(withShim, options.initialSlideIndex) : withShim;
+  const withNavigation = injectPreviewNavigationRestore(withShim, options.initialNavigation ?? null);
+  const withDeck = options.deck ? injectDeckBridge(withNavigation, options.initialSlideIndex) : withNavigation;
   // Comment + Inspect share an element-selection bridge: both pick a
   // [data-od-id] / [data-screen-label] node and route the host's reply
   // to either the comment popover (annotate) or the inspect panel
@@ -73,26 +83,6 @@ export function buildSrcdoc(
     : withSelection;
   const withEdit = options.editBridge ? injectManualEditBridge(withPalette) : withPalette;
   return injectSrcdocTransportActivationBridge(injectSnapshotBridge(withEdit));
-}
-
-export function buildLazySrcdocTransport(): string {
-  return `<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <script data-od-lazy-srcdoc-transport>(function(){
-      window.addEventListener('message', function(ev){
-        var data = ev && ev.data;
-        if (!data || data.type !== 'od:srcdoc-transport-activate' || typeof data.html !== 'string') return;
-        document.open();
-        document.write(data.html);
-        document.close();
-      });
-    })();</script>
-  </head>
-  <body></body>
-</html>`;
 }
 
 function injectSrcdocTransportActivationBridge(doc: string): string {
@@ -614,6 +604,97 @@ function injectSandboxShim(doc: string): string {
   if (/<body[^>]*>/i.test(doc))
     return doc.replace(/<body[^>]*>/i, (m) => `${m}${shim}`);
   return shim + doc;
+}
+
+function injectPreviewNavigationRestore(
+  doc: string,
+  navigation: SrcdocPreviewNavigation | null,
+): string {
+  const initialHash = normalizePreviewNavigationHash(navigation?.hash);
+  const initialPathname = normalizePreviewNavigationPath(navigation?.pathname);
+  const initialSearch = normalizePreviewNavigationSearch(navigation?.search);
+  const initialState = safePreviewNavigationState(navigation?.state);
+  const hasInitialNavigation = !!navigation && (
+    initialHash !== '' ||
+    initialPathname !== '' ||
+    initialSearch !== '' ||
+    Object.prototype.hasOwnProperty.call(navigation, 'state')
+  );
+  const script = `<script data-od-preview-navigation-restore>(function(){
+  var initialHash = ${jsonForInlineScript(initialHash)};
+  var initialPathname = ${jsonForInlineScript(initialPathname)};
+  var initialSearch = ${jsonForInlineScript(initialSearch)};
+  var initialState = ${jsonForInlineScript(initialState)};
+  function restore(){
+    try {
+      var nextPath = initialPathname || location.pathname;
+      var nextSearch = initialSearch || '';
+      var nextHash = initialHash || '';
+      var nextUrl = nextPath + nextSearch + nextHash;
+      if (initialState !== undefined) history.replaceState(initialState, '', nextUrl);
+      else history.replaceState(history.state, '', nextUrl);
+      try { window.dispatchEvent(new PopStateEvent('popstate', { state: history.state })); } catch (_) {}
+    } catch (_) {
+      if (initialHash && location.hash !== initialHash) {
+        try { location.hash = initialHash; } catch (__) {}
+      }
+    }
+  }
+  if (${hasInitialNavigation ? 'true' : 'false'}) restore();
+  window.addEventListener('message', function(ev){
+    var data = ev && ev.data;
+    if (!data || data.type !== 'od:preview-navigation-restore') return;
+    if (typeof data.hash === 'string') initialHash = data.hash;
+    if (typeof data.pathname === 'string') initialPathname = data.pathname;
+    if (typeof data.search === 'string') initialSearch = data.search;
+    if ('state' in data) initialState = data.state;
+    restore();
+  });
+})();</script>`;
+  if (/<head[^>]*>/i.test(doc)) {
+    return doc.replace(/<head[^>]*>/i, (m) => `${m}${script}`);
+  }
+  if (/<body[^>]*>/i.test(doc)) {
+    return doc.replace(/<body[^>]*>/i, (m) => `${m}${script}`);
+  }
+  return script + doc;
+}
+
+function normalizePreviewNavigationHash(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  if (value.length === 0) return '';
+  return value.startsWith('#') ? value : `#${value}`;
+}
+
+function normalizePreviewNavigationPath(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  if (!value.startsWith('/')) return '';
+  return value;
+}
+
+function normalizePreviewNavigationSearch(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  if (value.length === 0) return '';
+  return value.startsWith('?') ? value : `?${value}`;
+}
+
+function safePreviewNavigationState(value: unknown): unknown {
+  if (value === undefined) return undefined;
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return undefined;
+  }
+}
+
+function jsonForInlineScript(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 // Selection bridge: shared substrate for Comment mode and Inspect mode.

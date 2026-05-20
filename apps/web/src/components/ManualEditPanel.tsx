@@ -22,10 +22,12 @@ export function emptyManualEditDraft(source = ''): ManualEditDraft {
 }
 
 export function ManualEditPanel({
+  targets,
   selectedTarget,
   draft,
   error,
   canUndo,
+  onSelectTarget,
   onDraftChange,
   onStyleChange,
   onInvalidStyle,
@@ -83,116 +85,142 @@ export function ManualEditPanel({
   };
 
   return (
-    <aside className="manual-edit-right">
-      <section className="manual-edit-modal cc-panel">
-        {targetForInspector ? (
-          <StyleInspector
-            styles={draft.styles}
-            layoutEnabled={targetForInspector.isLayoutContainer}
-            onClearSelection={onClearSelection}
-            onChange={changeTargetStyle}
-          />
-        ) : !targetForInspector ? (
-          <PageInspector
-            enabled={pageStylesEnabled}
-            onStyleChange={(styles) => {
-              const normalized = normalizeManualEditStyles(styles, { layoutEnabled: true });
-              if (!normalized.ok) {
-                onError(normalized.error);
-                onInvalidStyle?.('__body__', Object.keys(styles) as Array<keyof ManualEditStyles>);
-                return;
-              }
-              onError('');
-              onStyleChange?.('__body__', normalized.styles, 'Page styles');
-            }}
-          />
-        ) : null}
+    <>
+      <section className="manual-edit-layers">
+        <div className="manual-edit-panel-head">
+          <h3>{t('manualEdit.layers')}</h3>
+          <span>{targets.length}</span>
+        </div>
+        <div className="manual-edit-layer-list">
+          {targets.length > 0 ? targets.map((target) => (
+            <button
+              key={target.id}
+              type="button"
+              className={`manual-edit-layer-row${selectedTarget?.id === target.id ? ' selected' : ''}`}
+              onClick={() => onSelectTarget(target)}
+            >
+              <strong>{target.label}</strong>
+              <span>
+                {target.tagName}
+                {target.isHidden ? ` - ${t('manualEdit.hiddenBadge')}` : ''}
+              </span>
+            </button>
+          )) : (
+            <p className="manual-edit-empty">{t('manualEdit.noEditableLayers')}</p>
+          )}
+        </div>
+      </section>
+      <aside className="manual-edit-right">
+        <section className="manual-edit-modal cc-panel">
+          {targetForInspector ? (
+            <StyleInspector
+              styles={draft.styles}
+              layoutEnabled={targetForInspector.isLayoutContainer}
+              onClearSelection={onClearSelection}
+              onChange={changeTargetStyle}
+            />
+          ) : !targetForInspector ? (
+            <PageInspector
+              enabled={pageStylesEnabled}
+              onStyleChange={(styles) => {
+                const normalized = normalizeManualEditStyles(styles, { layoutEnabled: true });
+                if (!normalized.ok) {
+                  onError(normalized.error);
+                  onInvalidStyle?.('__body__', Object.keys(styles) as Array<keyof ManualEditStyles>);
+                  return;
+                }
+                onError('');
+                onStyleChange?.('__body__', normalized.styles, 'Page styles');
+              }}
+            />
+          ) : null}
 
           {targetForInspector?.kind === 'image' && onPickImage ? (
-          <div className="cc-section">
-            <header className="cc-section-head">IMAGE</header>
-            <div className="cc-section-body">
-              <button
-                type="button"
-                className="cc-action-btn"
-                disabled={uploadingImage}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {uploadingImage ? t('manualEdit.uploadingImage') : t('manualEdit.uploadImage')}
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                style={{ display: 'none' }}
-                onChange={async (e) => {
-                  const file = e.currentTarget.files?.[0];
-                  if (!file) return;
-                  e.currentTarget.value = '';
-                  setUploadingImage(true);
-                  try {
-                    const src = await onPickImage(file);
-                    if (src) {
-                      const activeTargetId = selectedTargetRef.current?.id ?? targetForInspector.id;
-                      onApplyPatch(
-                        { id: activeTargetId, kind: 'set-image', src, alt: draft.alt },
-                        t('manualEdit.uploadImage'),
-                      );
-                    } else {
-                      onError(t('manualEdit.uploadImageFailed'));
+            <div className="cc-section">
+              <header className="cc-section-head">IMAGE</header>
+              <div className="cc-section-body">
+                <button
+                  type="button"
+                  className="cc-action-btn"
+                  disabled={uploadingImage}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {uploadingImage ? t('manualEdit.uploadingImage') : t('manualEdit.uploadImage')}
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={async (e) => {
+                    const file = e.currentTarget.files?.[0];
+                    if (!file) return;
+                    e.currentTarget.value = '';
+                    setUploadingImage(true);
+                    try {
+                      const src = await onPickImage(file);
+                      if (src) {
+                        const activeTargetId = selectedTargetRef.current?.id ?? targetForInspector.id;
+                        onApplyPatch(
+                          { id: activeTargetId, kind: 'set-image', src, alt: draft.alt },
+                          t('manualEdit.uploadImage'),
+                        );
+                      } else {
+                        onError(t('manualEdit.uploadImageFailed'));
+                      }
+                    } finally {
+                      setUploadingImage(false);
                     }
-                  } finally {
-                    setUploadingImage(false);
-                  }
-                }}
-              />
+                  }}
+                />
+              </div>
             </div>
-          </div>
-        ) : null}
+          ) : null}
 
-        {targetForInspector ? (
-          <div className="cc-section">
-            <div className="cc-section-body">
-              {confirmDelete ? (
-                <>
-                  <p className="cc-delete-confirm">{canUndo ? t('manualEdit.deleteElementConfirm') : t('manualEdit.deleteElement')}</p>
+          {targetForInspector ? (
+            <div className="cc-section">
+              <div className="cc-section-body">
+                {confirmDelete ? (
+                  <>
+                    <p className="cc-delete-confirm">{canUndo ? t('manualEdit.deleteElementConfirm') : t('manualEdit.deleteElement')}</p>
+                    <button
+                      type="button"
+                      className="cc-action-btn cc-action-danger"
+                      onClick={() => {
+                        setConfirmDelete(false);
+                        onApplyPatch(
+                          { id: targetForInspector.id, kind: 'remove-element' },
+                          t('manualEdit.deleteElement'),
+                        );
+                      }}
+                    >
+                      {t('manualEdit.deleteElement')}
+                    </button>
+                    <button
+                      type="button"
+                      className="cc-action-btn"
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      {t('common.cancel')}
+                    </button>
+                  </>
+                ) : (
                   <button
                     type="button"
                     className="cc-action-btn cc-action-danger"
-                    onClick={() => {
-                      setConfirmDelete(false);
-                      onApplyPatch(
-                        { id: targetForInspector.id, kind: 'remove-element' },
-                        t('manualEdit.deleteElement'),
-                      );
-                    }}
+                    onClick={() => setConfirmDelete(true)}
                   >
                     {t('manualEdit.deleteElement')}
                   </button>
-                  <button
-                    type="button"
-                    className="cc-action-btn"
-                    onClick={() => setConfirmDelete(false)}
-                  >
-                    {t('common.cancel')}
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="cc-action-btn cc-action-danger"
-                  onClick={() => setConfirmDelete(true)}
-                >
-                  {t('manualEdit.deleteElement')}
-                </button>
-              )}
+                )}
+              </div>
             </div>
-          </div>
-        ) : null}
+          ) : null}
 
-        {error ? <div className="manual-edit-error">{error}</div> : null}
-      </section>
-    </aside>
+          {error ? <div className="manual-edit-error">{error}</div> : null}
+        </section>
+      </aside>
+    </>
   );
 }
 

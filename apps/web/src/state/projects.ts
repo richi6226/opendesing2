@@ -772,10 +772,11 @@ async function readPluginUninstallOutcome(resp: Response): Promise<PluginUninsta
     body?.message ??
     (typeof body?.error === 'string' ? body.error : body?.error?.message) ??
     (resp.statusText || `HTTP ${resp.status}`);
+  const pluginAlreadyMissing = resp.status === 404 && body?.error === 'plugin not found';
   return {
     ok: false,
     status: resp.status,
-    ...(resp.status === 404 ? { notFound: true } : {}),
+    ...(pluginAlreadyMissing ? { notFound: true } : {}),
     warnings,
     message,
   };

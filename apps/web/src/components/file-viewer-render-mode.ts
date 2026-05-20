@@ -25,6 +25,8 @@ export interface UrlLoadDecision {
   mode: 'preview' | 'source';
   /** Treat as a slide deck — needs the deck postMessage bridge. */
   isDeck: boolean;
+  /** Host slide controls need the injected deck postMessage bridge now. */
+  deckBridge?: boolean;
   /** Comment mode is active. Needs either srcDoc injection or an artifact-owned URL-load bridge. */
   commentMode: boolean;
   /** Inspect mode is active — needs the srcdoc selection bridge for live tuning. */
@@ -49,7 +51,7 @@ export interface UrlLoadDecision {
  */
 export function shouldUrlLoadHtmlPreview(d: UrlLoadDecision): boolean {
   if (d.mode !== 'preview') return false;
-  if (d.isDeck) return false;
+  if (d.isDeck && (d.deckBridge ?? true)) return false;
   if (d.commentMode && !d.urlModeBridge) return false;
   // Inspect needs the selection bridge injected via buildSrcdoc; a raw
   // URL-loaded iframe has no listener to apply per-element overrides.

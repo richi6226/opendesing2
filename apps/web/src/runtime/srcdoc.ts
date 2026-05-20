@@ -148,12 +148,25 @@ export function canActivateSrcDocTransport(state: SrcDocActivationInputs): boole
 
 function injectSrcdocTransportActivationBridge(doc: string): string {
   const script = `<script data-od-srcdoc-transport-activation>(function(){
+  function postError(message){
+    try {
+      window.parent.postMessage({
+        type: 'od:preview-error',
+        stage: 'srcdoc-transport-activate',
+        message: String(message && message.message || message || '')
+      }, '*');
+    } catch (_) {}
+  }
   window.addEventListener('message', function(ev){
     var data = ev && ev.data;
     if (!data || data.type !== 'od:srcdoc-transport-activate' || typeof data.html !== 'string') return;
-    document.open();
-    document.write(data.html);
-    document.close();
+    try {
+      document.open();
+      document.write(data.html);
+      document.close();
+    } catch (err) {
+      postError(err);
+    }
   });
 })();</script>`;
   return injectBeforeBodyEnd(doc, script);

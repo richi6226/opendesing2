@@ -77,6 +77,9 @@ export interface RoutineRunHandlerStart {
   conversationId: string;
   agentRunId: string;
   completion: Promise<RoutineRunCompletion>;
+  prepare?: (run: RoutineRun) => void | Promise<void>;
+  start?: () => void;
+  discard?: () => void;
 }
 
 export interface RoutineRunCompletion {
@@ -95,7 +98,7 @@ export type RoutineRunHandler = (input: {
 
 export interface RoutinePersistence {
   list(): Routine[];
-  insertRun(run: RoutineRun): void;
+  insertRun(run: RoutineRun, options?: { scheduledSlotAt?: number }): boolean | void;
   updateRun(id: string, patch: Partial<RoutineRun>): void;
   getLatestRun(routineId: string): RoutineRun | null;
 }
@@ -104,6 +107,21 @@ interface ScheduledTimer {
   routineId: string;
   timer: NodeJS.Timeout;
   fireAt: Date;
+}
+
+class ScheduledRunPersistenceError extends Error {
+  constructor(
+    readonly routineId: string,
+    readonly slotAt: number,
+    readonly originalError: unknown,
+  ) {
+    super(`Routine ${routineId} scheduled slot ${slotAt} could not be persisted`);
+    this.name = 'ScheduledRunPersistenceError';
+  }
+}
+
+function isScheduledRunPersistenceError(error: unknown): error is ScheduledRunPersistenceError {
+  return error instanceof ScheduledRunPersistenceError;
 }
 
 // ---------- timezone math ----------
@@ -458,22 +476,43 @@ export class RoutineService {
     if (!routine.enabled) return;
     const fireAt = nextRunAtForSchedule(routine.schedule);
     if (!fireAt) return;
+    this.scheduleRoutineAt(routine, fireAt);
+  }
+
+  private retryScheduledSlot(routineId: string, fireAt: Date): void {
+    if (!this.started) return;
+    const routine = this.persistence.list().find((candidate) => candidate.id === routineId);
+    if (!routine?.enabled) return;
+    this.scheduleRoutineAt(routine, fireAt);
+  }
+
+  private scheduleRoutineAt(routine: Routine, fireAt: Date): void {
     // setTimeout can't carry past 2^31 ms (~24.8 days); we cap and use
     // a chained re-schedule. Routines fire within hours/days, but a
     // misconfigured "next month" weekly value could otherwise overflow.
     const delay = Math.max(1_000, Math.min(2_000_000_000, fireAt.getTime() - Date.now()));
     const timer = setTimeout(() => {
       this.timers.delete(routine.id);
-      this.start_(routine.id, 'scheduled')
+      const slotAt = fireAt.getTime();
+      this.start_(routine.id, 'scheduled', { scheduledSlotAt: slotAt })
+        .then(() => {
+          // Always reschedule so a single fire keeps the cadence alive.
+          this.rescheduleOne(routine.id);
+        })
         .catch((error) => {
           console.error(
             `[od] routine ${routine.id} scheduled run failed:`,
-            error instanceof Error ? error.message : error,
+            error instanceof ScheduledRunPersistenceError
+              ? error.originalError instanceof Error
+                ? error.originalError.message
+                : error.originalError
+              : error instanceof Error ? error.message : error,
           );
-        })
-        .finally(() => {
-          // Always reschedule so a single fire keeps the cadence alive.
-          this.rescheduleOne(routine.id);
+          if (isScheduledRunPersistenceError(error)) {
+            this.retryScheduledSlot(routine.id, fireAt);
+          } else {
+            this.rescheduleOne(routine.id);
+          }
         });
     }, delay);
     if (typeof timer.unref === 'function') timer.unref();
@@ -491,6 +530,7 @@ export class RoutineService {
   private async start_(
     routineId: string,
     trigger: RoutineRunTrigger,
+    options: { scheduledSlotAt?: number } = {},
   ): Promise<RoutineRunHandlerStart> {
     if (!this.runHandler) throw new Error('Routine run handler is not configured');
     const inflight = this.inflight.get(routineId);
@@ -505,7 +545,7 @@ export class RoutineService {
       const handler = this.runHandler;
       if (!handler) throw new Error('Routine run handler is not configured');
       const handlerStart = await handler({ routine, trigger, startedAt, runId });
-      this.persistence.insertRun({
+      const run: RoutineRun = {
         id: runId,
         routineId: routine.id,
         trigger,
@@ -518,7 +558,56 @@ export class RoutineService {
         summary: null,
         error: null,
         errorCode: null,
-      });
+      };
+      const scheduledSlotAt = options.scheduledSlotAt;
+      const wasScheduled = scheduledSlotAt != null;
+      let inserted = true;
+      try {
+        inserted = this.persistence.insertRun(run, options) !== false;
+      } catch (error) {
+        try {
+          handlerStart.discard?.();
+        } catch (discardError) {
+          if (wasScheduled) {
+            throw new ScheduledRunPersistenceError(routine.id, scheduledSlotAt, discardError);
+          }
+          throw discardError;
+        }
+        if (wasScheduled) {
+          throw new ScheduledRunPersistenceError(routine.id, scheduledSlotAt, error);
+        }
+        throw error;
+      }
+      if (!inserted) {
+        try {
+          handlerStart.discard?.();
+        } catch (discardError) {
+          if (wasScheduled) {
+            throw new ScheduledRunPersistenceError(routine.id, scheduledSlotAt, discardError);
+          }
+          throw discardError;
+        }
+        return handlerStart;
+      }
+      try {
+        await handlerStart.prepare?.(run);
+        if (wasScheduled) {
+          this.persistence.updateRun(runId, {
+            projectId: run.projectId,
+            conversationId: run.conversationId,
+            agentRunId: run.agentRunId,
+          });
+        }
+      } catch (error) {
+        this.persistence.updateRun(runId, {
+          status: 'failed',
+          completedAt: Date.now(),
+          summary: null,
+          error: error instanceof Error ? error.message : String(error),
+          errorCode: null,
+        });
+        throw error;
+      }
       handlerStart.completion
         .then((completion) => {
           this.persistence.updateRun(runId, {
@@ -538,6 +627,18 @@ export class RoutineService {
             errorCode: null,
           });
         });
+      try {
+        handlerStart.start?.();
+      } catch (error) {
+        this.persistence.updateRun(runId, {
+          status: 'failed',
+          completedAt: Date.now(),
+          summary: null,
+          error: error instanceof Error ? error.message : String(error),
+          errorCode: null,
+        });
+        throw error;
+      }
       return handlerStart;
     })();
     this.inflight.set(routineId, promise);

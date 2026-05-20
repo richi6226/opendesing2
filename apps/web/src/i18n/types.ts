@@ -786,6 +786,15 @@ export interface Dict {
   'pluginsView.trustFor': string;
   'pluginsView.refreshing': string;
   'pluginsView.removing': string;
+  'pluginsView.authChecking': string;
+  'pluginsView.authUnavailable': string;
+  'pluginsView.authenticatedAs': string;
+  'pluginsView.authenticatedFor': string;
+  'pluginsView.authGhMissing': string;
+  'pluginsView.authNotAuthenticated': string;
+  'pluginsView.authUnknown': string;
+  'pluginsView.authOpening': string;
+  'pluginsView.authenticate': string;
   'pluginsView.teamTitle': string;
   'pluginsView.teamBody': string;
   'integrations.kicker': string;

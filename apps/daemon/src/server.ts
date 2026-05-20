@@ -105,6 +105,7 @@ import {
   uninstallPlugin,
 } from './plugins/index.js';
 import {
+  fetchMarketplaceUrl,
   marketplaceManifestUrlForRegistry,
   marketplaceRegistryIdFromUrl,
 } from './plugins/marketplaces.js';
@@ -1126,12 +1127,7 @@ function createMarketplaceFetcher(seedId, bundledMarketplaceEntries) {
         };
       }
     }
-    const response = await fetch(url, { redirect: 'follow' });
-    return {
-      ok:     response.ok,
-      status: response.status,
-      text:   () => response.text(),
-    };
+    return fetchMarketplaceUrl(url);
   };
 }
 
@@ -6245,6 +6241,43 @@ export async function startServer({
       const row = setMarketplaceTrust(db, req.params.id, trust);
       if (!row) return res.status(404).json({ error: 'marketplace not found' });
       res.json(row);
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.get('/api/marketplaces/:id/auth', async (req, res) => {
+    try {
+      const { getMarketplaceAuthStatus } = await import('./plugins/marketplaces.js');
+      const result = await getMarketplaceAuthStatus(db, req.params.id);
+      if (!result.ok) {
+        return res.status(result.status).json({
+          error: { code: result.code, message: result.message },
+        });
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/marketplaces/:id/auth', async (req, res) => {
+    try {
+      const { loginMarketplaceAuth } = await import('./plugins/marketplaces.js');
+      const result = await loginMarketplaceAuth(db, req.params.id);
+      if (!result.ok) {
+        return res.status(result.status).json({
+          error: {
+            code: result.code,
+            message: result.message,
+            data: {
+              host: result.host,
+              log: result.log ?? [],
+            },
+          },
+        });
+      }
+      res.status(202).json(result);
     } catch (err) {
       res.status(500).json({ error: String(err) });
     }

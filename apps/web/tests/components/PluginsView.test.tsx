@@ -4,12 +4,15 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledPluginRecord, PluginSourceKind, TrustTier } from '@open-design/contracts';
 import { PluginsView } from '../../src/components/PluginsView';
+import { I18nProvider } from '../../src/i18n';
 import {
   addPluginMarketplace,
   applyPlugin,
+  getPluginMarketplaceAuth,
   installPluginSource,
   listPluginMarketplaces,
   listPlugins,
+  loginPluginMarketplaceAuth,
   refreshPluginMarketplace,
   removePluginMarketplace,
   setPluginMarketplaceTrust,
@@ -25,9 +28,11 @@ vi.mock('../../src/router', () => ({
 vi.mock('../../src/state/projects', () => ({
   addPluginMarketplace: vi.fn(),
   applyPlugin: vi.fn(),
+  getPluginMarketplaceAuth: vi.fn(),
   installPluginSource: vi.fn(),
   listPluginMarketplaces: vi.fn(),
   listPlugins: vi.fn(),
+  loginPluginMarketplaceAuth: vi.fn(),
   refreshPluginMarketplace: vi.fn(),
   removePluginMarketplace: vi.fn(),
   setPluginMarketplaceTrust: vi.fn(),
@@ -72,6 +77,8 @@ const mockedListPlugins = vi.mocked(listPlugins);
 const mockedListMarketplaces = vi.mocked(listPluginMarketplaces);
 const mockedInstallPluginSource = vi.mocked(installPluginSource);
 const mockedAddMarketplace = vi.mocked(addPluginMarketplace);
+const mockedGetMarketplaceAuth = vi.mocked(getPluginMarketplaceAuth);
+const mockedLoginMarketplaceAuth = vi.mocked(loginPluginMarketplaceAuth);
 const mockedRefreshMarketplace = vi.mocked(refreshPluginMarketplace);
 const mockedRemoveMarketplace = vi.mocked(removePluginMarketplace);
 const mockedSetMarketplaceTrust = vi.mocked(setPluginMarketplaceTrust);
@@ -106,6 +113,22 @@ beforeEach(() => {
   mockedAddMarketplace.mockResolvedValue({
     ok: true,
     message: 'Marketplace source added.',
+  });
+  mockedGetMarketplaceAuth.mockResolvedValue({
+    ok: true,
+    marketplaceId: 'catalog-1',
+    host: 'github.com',
+    authenticated: true,
+    status: 'authenticated',
+    login: 'team-user',
+    message: 'GitHub CLI is authenticated for github.com.',
+    log: [],
+  });
+  mockedLoginMarketplaceAuth.mockResolvedValue({
+    ok: true,
+    status: 'started',
+    message:
+      'Started GitHub CLI web login for github.com. The one-time device code was copied to the clipboard; tokens stay in gh, not Open Design.',
   });
   mockedRefreshMarketplace.mockResolvedValue({
     ok: true,
@@ -578,6 +601,71 @@ describe('PluginsView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(mockedRemoveMarketplace).toHaveBeenCalledWith('catalog-1'));
+  });
+
+  it('shows GitHub auth status and authenticates private catalog sources', async () => {
+    mockedListMarketplaces.mockResolvedValue([
+      {
+        id: 'catalog-1',
+        url: 'https://raw.githubusercontent.com/acme/private-registry/main/open-design-marketplace.json',
+        trust: 'trusted',
+        manifest: {
+          name: 'Acme Private Catalog',
+          version: '2.0.0',
+          plugins: [{
+            name: 'private-plugin',
+            title: 'Private Plugin',
+            source: 'github:acme/private-plugin',
+            version: '0.2.0',
+            description: 'Private catalog plugin.',
+            tags: ['deck'],
+          }],
+        },
+      },
+    ]);
+    render(<PluginsView />);
+
+    fireEvent.click(await screen.findByTestId('plugins-tab-sources'));
+
+    expect(await screen.findByText('Authenticated as team-user')).toBeTruthy();
+    await waitFor(() => expect(mockedGetMarketplaceAuth).toHaveBeenCalledWith('catalog-1'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Authenticate' }));
+    await waitFor(() =>
+      expect(mockedLoginMarketplaceAuth).toHaveBeenCalledWith('catalog-1'),
+    );
+    expect(
+      await screen.findByText(/one-time device code was copied to the clipboard/i),
+    ).toBeTruthy();
+  });
+
+  it('omits GitHub auth controls for public non-GitHub catalog sources', async () => {
+    render(<PluginsView />);
+
+    fireEvent.click(await screen.findByTestId('plugins-tab-sources'));
+    expect(await screen.findByText('Example Catalog')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Authenticate' })).toBeNull();
+    expect(mockedGetMarketplaceAuth).not.toHaveBeenCalled();
+  });
+
+  it('localizes the private catalog auth pill', async () => {
+    mockedListMarketplaces.mockResolvedValue([
+      {
+        id: 'catalog-1',
+        url: 'https://raw.githubusercontent.com/acme/private-registry/main/open-design-marketplace.json',
+        trust: 'trusted',
+        manifest: { name: 'Acme Private Catalog', version: '2.0.0', plugins: [] },
+      },
+    ]);
+    render(
+      <I18nProvider initial="zh-CN">
+        <PluginsView />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('plugins-tab-sources'));
+    expect(await screen.findByText('已认证为 team-user')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '认证' })).toBeTruthy();
   });
 
   it('uploads zip and folder plugins from the import dialog', async () => {

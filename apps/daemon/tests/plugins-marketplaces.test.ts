@@ -5,7 +5,7 @@
 // trust UI, but the storage layout here is the contract that lookup
 // will read against.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,9 +13,11 @@ import Database from 'better-sqlite3';
 import { migratePlugins } from '../src/plugins/persistence.js';
 import {
   addMarketplace,
+  getMarketplaceAuthStatus,
   ensureMarketplaceManifest,
   getMarketplace,
   listMarketplaces,
+  loginMarketplaceAuth,
   marketplaceManifestUrlForRegistry,
   refreshMarketplace,
   removeMarketplace,
@@ -23,6 +25,16 @@ import {
   resolveMarketplaceFetchUrl,
   setMarketplaceTrust,
 } from '../src/plugins/marketplaces.js';
+
+const execFileMock = vi.hoisted(() => vi.fn());
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    execFile: execFileMock,
+  };
+});
 
 let db: Database.Database;
 let tmpDir: string;
@@ -56,6 +68,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  execFileMock.mockReset();
+  vi.unstubAllGlobals();
   db.close();
   await rm(tmpDir, { recursive: true, force: true });
 });
@@ -177,6 +191,64 @@ describe('marketplaces', () => {
     }
   });
 
+  it('adds and refreshes GitHub raw marketplaces with a gh auth token after anonymous fetch fails', async () => {
+    const updatedManifest = JSON.stringify({
+      specVersion: '1.0.0',
+      name: 'private-marketplace',
+      version: '1.0.1',
+      metadata: { description: 'fixture', version: '1.0.1' },
+      plugins: [
+        { name: 'private-plugin', source: 'github:acme/private-plugin', version: '0.2.0' },
+      ],
+    });
+    const authedBodies = [VALID_MANIFEST, updatedManifest];
+    const fetchCalls: Array<{ url: string; authorization?: string }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      let authorization: string | undefined;
+      if (init?.headers instanceof Headers) {
+        authorization = init.headers.get('authorization') ?? undefined;
+      } else if (init?.headers && typeof init.headers === 'object' && !Array.isArray(init.headers)) {
+        const headers = init.headers as Record<string, string>;
+        authorization = headers.Authorization ?? headers.authorization;
+      }
+      fetchCalls.push({ url, ...(authorization ? { authorization } : {}) });
+      if (authorization !== 'Bearer github-token') {
+        return {
+          ok: false,
+          status: 404,
+          text: async () => 'not found',
+        };
+      }
+      const body = authedBodies.shift() ?? updatedManifest;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => body,
+      };
+    }));
+    execFileMock.mockImplementation((_command, args, _opts, callback) => {
+      expect(args).toEqual(['auth', 'token', '--hostname', 'github.com']);
+      callback(null, 'github-token\n', '');
+    });
+
+    const url = 'https://raw.githubusercontent.com/acme/private-registry/main/open-design-marketplace.json';
+    const added = await addMarketplace(db, { url });
+    if (!added.ok) throw new Error(`add failed: ${added.message}`);
+    expect(added.row.manifest.name).toBe('test-marketplace');
+
+    const refreshed = await refreshMarketplace(db, added.row.id);
+    if (!refreshed.ok) throw new Error(`refresh failed: ${refreshed.message}`);
+    expect(refreshed.row.version).toBe('1.0.1');
+
+    expect(fetchCalls).toEqual([
+      { url },
+      { url, authorization: 'Bearer github-token' },
+      { url },
+      { url, authorization: 'Bearer github-token' },
+    ]);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
+  });
+
   it('refresh re-fetches and updates refreshed_at', async () => {
     const added = await addMarketplace(db, {
       url: 'https://example.com/marketplace.json',
@@ -243,6 +315,93 @@ describe('marketplaces', () => {
     expect(trusted?.trust).toBe('trusted');
     expect(removeMarketplace(db, added.row.id)).toBe(true);
     expect(getMarketplace(db, added.row.id)).toBeNull();
+  });
+
+  it('reports gh auth status for a marketplace host without storing tokens', async () => {
+    const seeded = ensureMarketplaceManifest(db, {
+      id: 'private',
+      url: 'https://raw.githubusercontent.com/acme/private-registry/main/open-design-marketplace.json',
+      trust: 'restricted',
+      manifestText: VALID_MANIFEST,
+    });
+    if (!seeded.ok) throw new Error('seed failed');
+    const calls: Array<{ command: string; args: string[] }> = [];
+
+    const status = await getMarketplaceAuthStatus(db, 'private', {
+      execFile: async (command, args) => {
+        calls.push({ command, args });
+        return {
+          ok: true,
+          stdout: command === 'gh' && args[0] === '--version' ? 'gh version 2.70.0' : '',
+          stderr: args.includes('status') ? 'Logged in to github.com account acme-user' : '',
+        };
+      },
+    });
+
+    expect(status).toMatchObject({
+      ok: true,
+      authenticated: true,
+      host: 'github.com',
+      login: 'acme-user',
+    });
+    expect(calls.map((call) => call.args)).toEqual([
+      ['--version'],
+      ['auth', 'status', '--hostname', 'github.com'],
+    ]);
+  });
+
+  it('starts gh web login for a marketplace host', async () => {
+    const seeded = ensureMarketplaceManifest(db, {
+      id: 'private',
+      url: 'https://github.enterprise.example/acme/registry/raw/main/open-design-marketplace.json',
+      trust: 'restricted',
+      manifestText: VALID_MANIFEST,
+    });
+    if (!seeded.ok) throw new Error('seed failed');
+    const spawned: Array<{ command: string; args: string[] }> = [];
+
+    const login = await loginMarketplaceAuth(db, 'private', {
+      execFile: async () => ({ ok: true, stdout: 'gh version 2.70.0', stderr: '' }),
+      spawnDetached: async (command, args) => {
+        spawned.push({ command, args });
+        return { ok: true };
+      },
+    });
+
+    expect(login).toMatchObject({
+      ok: true,
+      host: 'github.enterprise.example',
+      status: 'started',
+    });
+    if (!login.ok) throw new Error('login failed');
+    expect(login.message).toMatch(/clipboard/i);
+    expect(spawned).toEqual([
+      {
+        command: 'gh',
+        args: ['auth', 'login', '--hostname', 'github.enterprise.example', '--web', '--clipboard'],
+      },
+    ]);
+  });
+
+  it('returns not-installed auth status when gh is missing', async () => {
+    const seeded = ensureMarketplaceManifest(db, {
+      id: 'private',
+      url: 'https://github.com/acme/registry/raw/main/open-design-marketplace.json',
+      trust: 'restricted',
+      manifestText: VALID_MANIFEST,
+    });
+    if (!seeded.ok) throw new Error('seed failed');
+
+    const status = await getMarketplaceAuthStatus(db, 'private', {
+      execFile: async () => ({ ok: false, stdout: '', stderr: 'gh: command not found' }),
+    });
+
+    expect(status).toMatchObject({
+      ok: true,
+      authenticated: false,
+      status: 'not-installed',
+      host: 'github.com',
+    });
   });
 
   it('upserts a fixed built-in marketplace manifest', () => {

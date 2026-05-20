@@ -8,13 +8,16 @@ import {
 import {
   addPluginMarketplace,
   applyPlugin,
+  getPluginMarketplaceAuth,
   installPluginSource,
   listPluginMarketplaces,
   listPlugins,
+  loginPluginMarketplaceAuth,
   refreshPluginMarketplace,
   removePluginMarketplace,
   setPluginMarketplaceTrust,
   type PluginInstallOutcome,
+  type PluginMarketplaceAuthOutcome,
   type PluginShareAction,
   type PluginShareProjectOutcome,
   type PluginMarketplaceEntry,
@@ -29,8 +32,11 @@ import { PluginDetailsModal } from './PluginDetailsModal';
 import { PluginsHomeSection } from './PluginsHomeSection';
 import { TrustBadge } from './TrustBadge';
 import { useI18n } from '../i18n';
+import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import type { PluginUseAction } from './plugins-home/useActions';
+
+type Translate = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
 type PluginsTab = 'installed' | 'available' | 'sources' | 'team';
 
@@ -384,6 +390,7 @@ export function PluginsView({
                 setPluginMarketplaceTrust(marketplace.id, trust),
               )
             }
+            onAuthOutcome={(outcome) => setNotice(outcome)}
             t={t}
           />
         ) : null}
@@ -1171,6 +1178,7 @@ function SourcesPanel({
   onRefresh,
   onRemove,
   onTrust,
+  onAuthOutcome,
   t,
 }: {
   marketplaces: PluginMarketplace[];
@@ -1179,11 +1187,56 @@ function SourcesPanel({
   onRefresh: (marketplace: PluginMarketplace) => void;
   onRemove: (marketplace: PluginMarketplace) => void;
   onTrust: (marketplace: PluginMarketplace, trust: PluginMarketplaceTrust) => void;
+  onAuthOutcome: (outcome: { ok: boolean; message: string }) => void;
   t: ReturnType<typeof useI18n>['t'];
 }) {
   const [url, setUrl] = useState('');
   const [trust, setTrust] = useState<PluginMarketplaceTrust>('restricted');
+  const [authByMarketplace, setAuthByMarketplace] = useState<
+    Record<string, PluginMarketplaceAuthOutcome>
+  >({});
+  const [pendingAuthId, setPendingAuthId] = useState<string | null>(null);
   const trimmedUrl = url.trim();
+
+  // Private catalogs are GitHub-hosted sources; only those carry a gh auth
+  // state, so the pill and Authenticate action are scoped to those rows.
+  useEffect(() => {
+    let cancelled = false;
+    const githubHosted = marketplaces.filter((marketplace) =>
+      isGithubHostedCatalog(marketplace.url),
+    );
+    if (githubHosted.length === 0) {
+      setAuthByMarketplace({});
+      return () => {
+        cancelled = true;
+      };
+    }
+    void Promise.all(
+      githubHosted.map(async (marketplace) => {
+        const auth = await getPluginMarketplaceAuth(marketplace.id);
+        return [marketplace.id, auth] as const;
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      setAuthByMarketplace(Object.fromEntries(entries));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [marketplaces]);
+
+  async function authenticate(marketplace: PluginMarketplace) {
+    setPendingAuthId(marketplace.id);
+    const outcome = await loginPluginMarketplaceAuth(marketplace.id);
+    setPendingAuthId(null);
+    onAuthOutcome(outcome);
+    const refreshed = await getPluginMarketplaceAuth(marketplace.id);
+    setAuthByMarketplace((current) => ({
+      ...current,
+      [marketplace.id]: refreshed,
+    }));
+  }
+
   return (
     <section className="plugins-view__section" aria-labelledby="plugins-sources-title">
       <div className="plugins-view__section-head">
@@ -1251,35 +1304,61 @@ function SourcesPanel({
                   {marketplace.version ? <span>{t('pluginsView.catalogVersion', { version: marketplace.version })}</span> : null}
                 </div>
               </div>
-              <div className="plugins-view__source-actions">
-                <select
-                  value={marketplace.trust}
-                  onChange={(event) =>
-                    onTrust(marketplace, event.target.value as PluginMarketplaceTrust)
-                  }
-                  aria-label={t('pluginsView.trustFor', { name: marketplace.manifest.name ?? marketplace.url })}
-                  disabled={pendingAction?.startsWith(`trust:${marketplace.id}:`)}
-                >
-                  <option value="restricted">{t('pluginsView.trust.restricted')}</option>
-                  <option value="trusted">{t('pluginsView.trust.trusted')}</option>
-                  <option value="official">{t('pluginsView.trust.official')}</option>
-                </select>
-                <button
-                  type="button"
-                  className="plugins-view__secondary"
-                  onClick={() => onRefresh(marketplace)}
-                  disabled={pendingAction === `refresh:${marketplace.id}`}
-                >
-                  {pendingAction === `refresh:${marketplace.id}` ? t('pluginsView.refreshing') : t('designFiles.refresh')}
-                </button>
-                <button
-                  type="button"
-                  className="plugins-view__danger"
-                  onClick={() => onRemove(marketplace)}
-                  disabled={pendingAction === `remove:${marketplace.id}`}
-                >
-                  {pendingAction === `remove:${marketplace.id}` ? t('pluginsView.removing') : t('chat.comments.remove')}
-                </button>
+              <div className="plugins-view__source-aside">
+                {isGithubHostedCatalog(marketplace.url) ? (
+                  <div className="plugins-view__source-auth">
+                    <span
+                      className={`plugins-view__auth-pill${
+                        authByMarketplace[marketplace.id]?.authenticated ? ' is-authenticated' : ''
+                      }`}
+                    >
+                      {marketplaceAuthLabel(authByMarketplace[marketplace.id], t)}
+                    </span>
+                    <button
+                      type="button"
+                      className="plugins-view__secondary"
+                      onClick={() => void authenticate(marketplace)}
+                      disabled={pendingAuthId === marketplace.id}
+                    >
+                      <Icon name="github" size={13} />
+                      <span>
+                        {pendingAuthId === marketplace.id
+                          ? t('pluginsView.authOpening')
+                          : t('pluginsView.authenticate')}
+                      </span>
+                    </button>
+                  </div>
+                ) : null}
+                <div className="plugins-view__source-actions">
+                  <select
+                    value={marketplace.trust}
+                    onChange={(event) =>
+                      onTrust(marketplace, event.target.value as PluginMarketplaceTrust)
+                    }
+                    aria-label={t('pluginsView.trustFor', { name: marketplace.manifest.name ?? marketplace.url })}
+                    disabled={pendingAction?.startsWith(`trust:${marketplace.id}:`)}
+                  >
+                    <option value="restricted">{t('pluginsView.trust.restricted')}</option>
+                    <option value="trusted">{t('pluginsView.trust.trusted')}</option>
+                    <option value="official">{t('pluginsView.trust.official')}</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="plugins-view__secondary"
+                    onClick={() => onRefresh(marketplace)}
+                    disabled={pendingAction === `refresh:${marketplace.id}`}
+                  >
+                    {pendingAction === `refresh:${marketplace.id}` ? t('pluginsView.refreshing') : t('designFiles.refresh')}
+                  </button>
+                  <button
+                    type="button"
+                    className="plugins-view__danger"
+                    onClick={() => onRemove(marketplace)}
+                    disabled={pendingAction === `remove:${marketplace.id}`}
+                  >
+                    {pendingAction === `remove:${marketplace.id}` ? t('pluginsView.removing') : t('chat.comments.remove')}
+                  </button>
+                </div>
               </div>
             </article>
           ))}
@@ -1769,4 +1848,35 @@ function TeamPanel({ t }: { t: ReturnType<typeof useI18n>['t'] }) {
       </div>
     </section>
   );
+}
+
+function marketplaceAuthLabel(auth: PluginMarketplaceAuthOutcome | undefined, t: Translate): string {
+  if (!auth) return t('pluginsView.authChecking');
+  if (!auth.ok) return t('pluginsView.authUnavailable');
+  if (auth.authenticated) {
+    return auth.login
+      ? t('pluginsView.authenticatedAs', { login: auth.login })
+      : t('pluginsView.authenticatedFor', { host: auth.host ?? 'GitHub' });
+  }
+  if (auth.status === 'not-installed') return t('pluginsView.authGhMissing');
+  if (auth.status === 'not-authenticated') {
+    return t('pluginsView.authNotAuthenticated', { host: auth.host ?? 'GitHub' });
+  }
+  return auth.message || t('pluginsView.authUnknown');
+}
+
+// Private catalogs are GitHub-hosted; a gh-backed auth pill only makes sense
+// for those hosts. Public non-GitHub sources skip the auth controls entirely.
+function isGithubHostedCatalog(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return (
+      host === 'github.com' ||
+      host === 'raw.githubusercontent.com' ||
+      host === 'api.github.com' ||
+      host.endsWith('.github.com')
+    );
+  } catch {
+    return false;
+  }
 }

@@ -33,6 +33,13 @@ import {
   type SidecarSource,
 } from "@open-design/sidecar-proto";
 
+import {
+  markInstallerObservationOpenFailed,
+  writePendingInstallerObservation,
+  type InstallerObservationArtifactType,
+  type InstallerObservationHandle,
+} from "./installer-observations.js";
+
 export const DESKTOP_UPDATE_ENV = Object.freeze({
   ARCH: "OD_UPDATE_ARCH",
   AUTO_CHECK: "OD_UPDATE_AUTO_CHECK",
@@ -65,6 +72,7 @@ const STABLE_POLL_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_POLL_INITIAL_DELAY_MS = 5000;
 const DEFAULT_POLL_BACKOFF_INITIAL_MS = 60 * 1000;
 const DEFAULT_POLL_BACKOFF_MAX_MS = 30 * 60 * 1000;
+const DESKTOP_UPDATE_CHANNEL_VALUES = new Set<string>(Object.values(DESKTOP_UPDATE_CHANNELS));
 
 export type DesktopUpdaterConfigInput = {
   appVersion?: string | null;
@@ -72,7 +80,9 @@ export type DesktopUpdaterConfigInput = {
   currentVersion?: string | null;
   downloadRoot?: string | null;
   env?: NodeJS.ProcessEnv;
+  installerObservationRoot?: string | null;
   mode?: DesktopUpdateMode;
+  namespace?: string | null;
   platform?: string;
   runtimeBase?: string | null;
   source: SidecarSource;
@@ -91,8 +101,10 @@ export type DesktopUpdaterConfig = {
   currentVersion: string;
   downloadRoot: string;
   enabled: boolean;
+  installerObservationRoot?: string;
   metadataUrl: string;
   mode: DesktopUpdateMode;
+  namespace?: string;
   openDryRun: boolean;
   platform: string;
   source: SidecarSource;
@@ -198,8 +210,12 @@ function normalizeMode(value: string | undefined, fallback: DesktopUpdateMode): 
 
 function normalizeChannel(value: string | undefined, fallback: DesktopUpdateChannel): DesktopUpdateChannel {
   if (value == null || value.length === 0) return fallback;
-  if (value === DESKTOP_UPDATE_CHANNELS.STABLE || value === DESKTOP_UPDATE_CHANNELS.BETA) return value;
+  if (isDesktopUpdateChannel(value)) return value;
   throw new Error(`unsupported desktop update channel: ${value}`);
+}
+
+function isDesktopUpdateChannel(value: unknown): value is DesktopUpdateChannel {
+  return typeof value === "string" && DESKTOP_UPDATE_CHANNEL_VALUES.has(value);
 }
 
 function defaultMetadataUrl(channel: DesktopUpdateChannel): string {
@@ -212,6 +228,19 @@ function normalizeDownloadRoot(value: string): string {
   return resolve(value);
 }
 
+function normalizeOptionalRoot(value: string | null | undefined, label: string): string | undefined {
+  if (value == null || value.length === 0) return undefined;
+  if (value.includes("\0")) throw new Error(`${label} must not contain null bytes`);
+  if (!isAbsolute(value)) throw new Error(`${label} must be absolute: ${value}`);
+  return resolve(value);
+}
+
+function normalizeOptionalNonEmpty(value: string | null | undefined): string | undefined {
+  if (value == null) return undefined;
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? undefined : trimmed;
+}
+
 function durationEnv(value: string | undefined, fallback: number, name: string): number {
   if (value == null || value.length === 0) return fallback;
   const parsed = Number(value);
@@ -220,7 +249,7 @@ function durationEnv(value: string | undefined, fallback: number, name: string):
 }
 
 function defaultPollIntervalMs(channel: DesktopUpdateChannel): number {
-  return channel === DESKTOP_UPDATE_CHANNELS.BETA ? BETA_POLL_INTERVAL_MS : STABLE_POLL_INTERVAL_MS;
+  return channel === DESKTOP_UPDATE_CHANNELS.STABLE ? STABLE_POLL_INTERVAL_MS : BETA_POLL_INTERVAL_MS;
 }
 
 export function resolveDesktopUpdaterConfig(input: DesktopUpdaterConfigInput): DesktopUpdaterConfig {
@@ -240,6 +269,8 @@ export function resolveDesktopUpdaterConfig(input: DesktopUpdaterConfigInput): D
     input.appVersion ??
     "0.0.0";
   const channel = normalizeChannel(env[DESKTOP_UPDATE_ENV.CHANNEL], defaultChannelForVersion(currentVersion));
+  const installerObservationRoot = normalizeOptionalRoot(input.installerObservationRoot, "installer observation root");
+  const namespace = normalizeOptionalNonEmpty(input.namespace);
 
   return {
     arch: env[DESKTOP_UPDATE_ENV.ARCH] ?? input.arch ?? process.arch,
@@ -270,8 +301,10 @@ export function resolveDesktopUpdaterConfig(input: DesktopUpdaterConfigInput): D
     currentVersion,
     downloadRoot,
     enabled,
+    ...(installerObservationRoot == null ? {} : { installerObservationRoot }),
     metadataUrl: env[DESKTOP_UPDATE_ENV.METADATA_URL] ?? defaultMetadataUrl(channel),
     mode,
+    ...(namespace == null ? {} : { namespace }),
     openDryRun: isTruthyEnv(env[DESKTOP_UPDATE_ENV.OPEN_DRY_RUN]) ?? false,
     platform: env[DESKTOP_UPDATE_ENV.PLATFORM] ?? input.platform ?? process.platform,
     source: input.source,
@@ -454,7 +487,7 @@ function isUpdateReleaseRef(value: unknown): value is UpdateReleaseRef {
     stringField(value, "artifactPath") != null &&
     isChecksumSnapshot(value.checksum) &&
     stringField(value, "checksumPath") != null &&
-    (value.channel === DESKTOP_UPDATE_CHANNELS.STABLE || value.channel === DESKTOP_UPDATE_CHANNELS.BETA) &&
+    isDesktopUpdateChannel(value.channel) &&
     stringField(value, "downloadedAt") != null &&
     stringField(value, "key") != null &&
     isRecord(value.metadata) &&
@@ -467,7 +500,7 @@ function isIncomingRef(value: unknown): value is IncomingRef {
   if (!isRecord(value)) return false;
   return stringField(value, "arch") != null &&
     isArtifactSnapshot(value.artifact) &&
-    (value.channel === DESKTOP_UPDATE_CHANNELS.STABLE || value.channel === DESKTOP_UPDATE_CHANNELS.BETA) &&
+    isDesktopUpdateChannel(value.channel) &&
     stringField(value, "cycleId") != null &&
     isRecord(value.metadata) &&
     stringField(value, "platformKey") != null &&
@@ -614,9 +647,10 @@ function hasCountedPrerelease(version: string): boolean {
 }
 
 function defaultChannelForVersion(version: string): DesktopUpdateChannel {
-  return /(?:^|[-.])beta(?:[-.]|$)/i.test(version) || hasCountedPrerelease(version)
-    ? DESKTOP_UPDATE_CHANNELS.BETA
-    : DESKTOP_UPDATE_CHANNELS.STABLE;
+  if (/(?:^|[-.])beta(?:[-.]|$)/i.test(version)) return DESKTOP_UPDATE_CHANNELS.BETA;
+  if (/(?:^|[-.])preview(?:[-.]|$)/i.test(version)) return DESKTOP_UPDATE_CHANNELS.PREVIEW;
+  if (/(?:^|[-.])nightly(?:[-.]|$)/i.test(version)) return DESKTOP_UPDATE_CHANNELS.NIGHTLY;
+  return hasCountedPrerelease(version) ? DESKTOP_UPDATE_CHANNELS.BETA : DESKTOP_UPDATE_CHANNELS.STABLE;
 }
 
 function compareIdentifier(a: string, b: string): number {
@@ -652,12 +686,13 @@ export function compareVersions(a: string, b: string): number {
 
 function metadataChannel(metadata: Record<string, unknown>): DesktopUpdateChannel | null {
   const channel = stringField(metadata, "channel");
-  if (channel === DESKTOP_UPDATE_CHANNELS.STABLE || channel === DESKTOP_UPDATE_CHANNELS.BETA) return channel;
-  return null;
+  return isDesktopUpdateChannel(channel) ? channel : null;
 }
 
 function releaseVersionForChannel(metadata: Record<string, unknown>, channel: DesktopUpdateChannel): string | null {
   if (channel === DESKTOP_UPDATE_CHANNELS.BETA) return stringField(metadata, "betaVersion");
+  if (channel === DESKTOP_UPDATE_CHANNELS.NIGHTLY) return stringField(metadata, "nightlyVersion") ?? stringField(metadata, "releaseVersion");
+  if (channel === DESKTOP_UPDATE_CHANNELS.PREVIEW) return stringField(metadata, "previewVersion") ?? stringField(metadata, "releaseVersion");
   return stringField(metadata, "releaseVersion") ?? stringField(metadata, "stableVersion");
 }
 
@@ -694,6 +729,11 @@ function selectedPackageLauncherArtifact(config: DesktopUpdaterConfig): {
       platformKey: selectedWinPlatformKey(config.arch),
     };
   }
+  return null;
+}
+
+function installerObservationArtifactType(value: string | undefined): InstallerObservationArtifactType | null {
+  if (value === "dmg" || value === "installer") return value;
   return null;
 }
 
@@ -1328,6 +1368,42 @@ export function createDesktopUpdater(
     }
   }
 
+  async function writeInstallObservation(attemptedAt: string): Promise<InstallerObservationHandle | null> {
+    if (config.openDryRun) return null;
+    if (config.installerObservationRoot == null || config.namespace == null) return null;
+    if (activeRelease == null) return null;
+    const artifactType = installerObservationArtifactType(activeRelease.ref.artifact.type);
+    if (artifactType == null) return null;
+    try {
+      return await writePendingInstallerObservation({
+        arch: activeRelease.ref.arch,
+        artifactType,
+        attemptedAt,
+        channel: activeRelease.ref.channel,
+        fromVersion: config.currentVersion,
+        namespace: config.namespace,
+        platform: config.platform,
+        root: config.installerObservationRoot,
+        toVersion: activeRelease.ref.version,
+      });
+    } catch (observationError) {
+      logger.warn("[open-design updater] failed to write installer observation", observationError);
+      return null;
+    }
+  }
+
+  async function markInstallObservationOpenFailed(
+    observation: InstallerObservationHandle | null,
+    failedAt: string,
+  ): Promise<void> {
+    if (observation == null) return;
+    try {
+      await markInstallerObservationOpenFailed(observation, failedAt);
+    } catch (observationError) {
+      logger.warn("[open-design updater] failed to update installer observation", observationError);
+    }
+  }
+
   async function installUpdate(): Promise<DesktopUpdateStatusSnapshot> {
     const unsupported = unsupportedStatus();
     if (unsupported != null) return unsupported;
@@ -1367,11 +1443,14 @@ export function createDesktopUpdater(
         }),
       );
     }
+    let observation: InstallerObservationHandle | null = null;
     try {
       const openedAt = now().toISOString();
+      observation = await writeInstallObservation(openedAt);
       if (!config.openDryRun) {
         const openError = await openPath(resolvedDownload);
         if (openError.length > 0) {
+          await markInstallObservationOpenFailed(observation, now().toISOString());
           return setState(DESKTOP_UPDATE_STATES.ERROR, createError("open-installer-failed", openError));
         }
       }
@@ -1392,6 +1471,7 @@ export function createDesktopUpdater(
       });
       return setState(DESKTOP_UPDATE_STATES.DOWNLOADED);
     } catch (installError) {
+      await markInstallObservationOpenFailed(observation, now().toISOString());
       return setState(
         DESKTOP_UPDATE_STATES.ERROR,
         createError("open-installer-failed", installError instanceof Error ? installError.message : String(installError)),

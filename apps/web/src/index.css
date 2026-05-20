@@ -684,6 +684,12 @@ code {
   font-weight: 520;
   letter-spacing: 0;
 }
+.workspace-tab__label--project {
+  /* Same display-layer capitalize as .app-project-title .title — see that rule for the
+     brand-name trade-off note. Scoped to project tabs only; Home/Marketplace/etc. use
+     localized strings that must not be auto-capitalized. */
+  text-transform: capitalize;
+}
 .workspace-tab__close {
   width: 18px;
   height: 18px;
@@ -853,6 +859,12 @@ code {
   color: var(--text-strong);
   font-size: 12.5px;
   font-weight: 600;
+}
+.workspace-tabs-list__title--project {
+  /* Same display-layer capitalize as .app-project-title .title — see that rule for the
+     brand-name trade-off note. Scoped to project tabs only; Home/Marketplace/etc. use
+     localized strings that must not be auto-capitalized. */
+  text-transform: capitalize;
 }
 .workspace-tabs-list__meta {
   color: var(--text-muted);
@@ -1215,6 +1227,12 @@ code {
   text-overflow: ellipsis;
   flex: 0 1 auto;
   min-width: 0;
+  /* Display-layer fix: project names are stored as typed (often all-lowercase when
+     auto-generated), so capitalize the first letter of each word for readability.
+     Trade-off: brand names with intentional mid-word capitalisation (e.g. "iPhone")
+     will render incorrectly as "IPhone". A storage-layer fix (preserving input casing
+     on create/rename) would make this rule redundant and should remove it when landed. */
+  text-transform: capitalize;
 }
 .app-project-title .meta {
   color: var(--text-muted);
@@ -8901,6 +8919,12 @@ button.connector-action.is-loading {
   text-overflow: ellipsis;
   color: var(--text-strong);
 }
+.design-card-name--project {
+  /* Same display-layer capitalize as .app-project-title .title — see that rule for the
+     brand-name trade-off note. Scoped to project cards only; live-artifact titles may
+     have intentional casing (brand names, version strings). */
+  text-transform: capitalize;
+}
 .design-card-meta {
   font-size: 11.5px;
   color: var(--text-muted);
@@ -9389,6 +9413,10 @@ button.connector-action.is-loading {
   text-overflow: ellipsis;
   /* Reserve room for the absolutely-positioned close button. */
   padding-right: 20px;
+  /* Same display-layer capitalize as .app-project-title .title — see that rule for the
+     brand-name trade-off rationale. Selector is project-name-only (kanban renders only
+     project cards; live artifacts use .design-card-name in the grid view). */
+  text-transform: capitalize;
 }
 .design-kanban-card-meta {
   font-size: 12px;

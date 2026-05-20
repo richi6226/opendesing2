@@ -1,4 +1,5 @@
 import { claudeAgentDef } from './defs/claude.js';
+import { codebuddyAgentDef } from './defs/codebuddy.js';
 import { codexAgentDef } from './defs/codex.js';
 import { devinAgentDef } from './defs/devin.js';
 import { geminiAgentDef } from './defs/gemini.js';
@@ -20,6 +21,7 @@ import type { RuntimeAgentDef } from './types.js';
 
 const BASE_AGENT_DEFS: RuntimeAgentDef[] = [
   claudeAgentDef,
+  codebuddyAgentDef,
   codexAgentDef,
   devinAgentDef,
   geminiAgentDef,

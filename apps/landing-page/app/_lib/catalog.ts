@@ -9,7 +9,6 @@
 
 import { getCollection, type CollectionEntry } from 'astro:content';
 import { existsSync, readdirSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 // ---------------------------------------------------------------------------
@@ -21,9 +20,7 @@ import path from 'node:path';
 // a `previewUrl` (or `null` when the underlying skill has no `example.html`).
 // ---------------------------------------------------------------------------
 
-const PREVIEWS_ROOT = path.resolve(
-  fileURLToPath(new URL('../../public/previews', import.meta.url)),
-);
+const PREVIEWS_ROOT = path.resolve(process.cwd(), 'public/previews');
 
 /**
  * Map of `slug → filename`, e.g. `'kami-deck' → 'kami-deck.webp'`.

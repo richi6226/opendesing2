@@ -12,6 +12,10 @@ name: Contributor Card Bot
 # want to recognize. They can be re-added later via a workflow_run handoff.
 on:
   pull_request_target:
+    branches:
+      - development
+      - test
+      - main
     types: [closed]
   issues:
     types: [opened]
@@ -40,6 +44,7 @@ jobs:
   recognize:
     name: Render and post contributor card
     if: |
+      (github.event_name != 'workflow_dispatch' || contains(fromJSON('["development","test","main"]'), github.ref_name)) &&
       github.repository == 'nexu-io/open-design' &&
       (
         (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true) ||

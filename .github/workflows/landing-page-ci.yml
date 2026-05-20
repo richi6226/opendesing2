@@ -2,6 +2,10 @@ name: landing-page-ci
 
 on:
   pull_request:
+    branches:
+      - development
+      - test
+      - main
     paths:
       # Workflow files
       - .github/workflows/landing-page-ci.yml
@@ -51,6 +55,7 @@ concurrency:
 
 jobs:
   validate:
+    if: github.event_name != 'workflow_dispatch' || contains(fromJSON('["development","test","main"]'), github.ref_name)
     name: Validate landing page
     runs-on: ubuntu-latest
     timeout-minutes: 20

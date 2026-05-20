@@ -231,6 +231,7 @@ export const tr: Dict = {
     'Models were refreshed from the installed CLI. Default still uses the CLI config.',
   'settings.modelPickerFallbackHint':
     'Using Open Design fallback models because the installed CLI did not return live model metadata. Rescan after updating or logging in to the CLI.',
+  'settings.cliEnvOpenCodeBin': 'OpenCode executable path',
   'settings.modelCustom': 'Özel (aşağıya yazın)…',
   'settings.modelCustomLabel': 'Özel model kimliği',
   'settings.modelCustomPlaceholder': 'örn. anthropic/claude-sonnet-4-6',

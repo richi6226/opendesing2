@@ -653,6 +653,8 @@ export async function upgradePlugin(id: string): Promise<PluginInstallOutcome> {
 
 export interface PluginUninstallOutcome {
   ok: boolean;
+  status?: number;
+  notFound?: boolean;
   removedFolder?: string;
   warnings: string[];
   message?: string;
@@ -760,6 +762,7 @@ async function readPluginUninstallOutcome(resp: Response): Promise<PluginUninsta
   if (resp.ok && body?.ok) {
     return {
       ok: true,
+      status: resp.status,
       ...(body.removedFolder ? { removedFolder: body.removedFolder } : {}),
       warnings,
       ...(body.message ? { message: body.message } : {}),
@@ -771,6 +774,8 @@ async function readPluginUninstallOutcome(resp: Response): Promise<PluginUninsta
     (resp.statusText || `HTTP ${resp.status}`);
   return {
     ok: false,
+    status: resp.status,
+    ...(resp.status === 404 ? { notFound: true } : {}),
     warnings,
     message,
   };

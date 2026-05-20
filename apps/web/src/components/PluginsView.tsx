@@ -245,6 +245,19 @@ export function PluginsView({
     setPendingUninstallId(null);
     setUninstallConfirm(null);
     if (!outcome.ok) {
+      if (outcome.notFound) {
+        setActivePlugin((current) =>
+          current?.record.id === record.id ? null : current,
+        );
+        setDetailsRecord((current) => (current?.id === record.id ? null : current));
+        await refresh();
+        setNotice({
+          ok: true,
+          warnings: outcome.warnings,
+          message: `${record.title} is no longer installed.`,
+        });
+        return;
+      }
       setNotice({
         ok: false,
         warnings: outcome.warnings,

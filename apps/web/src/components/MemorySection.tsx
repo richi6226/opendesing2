@@ -727,29 +727,8 @@ export function MemorySection({
   // fetch on mount + live SSE updates merged by id so phase transitions
   // (running → success) replace the row in place.
   const [extractions, setExtractions] = useState<MemoryExtractionRecord[]>([]);
-  const [connectors, setConnectors] = useState<ConnectorDetail[]>([]);
-  const [connectorStatuses, setConnectorStatuses] = useState<ConnectorStatusMap>({});
-  const [connectorsLoading, setConnectorsLoading] = useState(true);
-  const [selectedConnectorIds, setSelectedConnectorIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [connectorExtracting, setConnectorExtracting] = useState(false);
-  const [connectorSaving, setConnectorSaving] = useState(false);
-  const [connectorSuggestions, setConnectorSuggestions] = useState<MemorySuggestion[]>([]);
-  const [selectedSuggestionIds, setSelectedSuggestionIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [connectorAttempts, setConnectorAttempts] = useState<ConnectorMemoryAttempt[]>([]);
-  const [connectorContextBytes, setConnectorContextBytes] = useState(0);
-  const [connectorStatus, setConnectorStatus] = useState<string | null>(null);
-  const [connectorError, setConnectorError] = useState<string | null>(null);
-  const [connectingConnectorIds, setConnectingConnectorIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [pendingConnectorAuthIds, setPendingConnectorAuthIds] = useState<Set<string>>(
-    readPendingConnectorAuthIds,
-  );
-  const [connectorConnectErrors, setConnectorConnectErrors] = useState<Record<string, string>>({});
+  const [pendingExtractionDeleteId, setPendingExtractionDeleteId] = useState<string | null>(null);
+  const [isDeletingExtraction, setIsDeletingExtraction] = useState(false);
 
   const fireFlash = useCallback((kind: FlashKind) => {
     setFlash({ kind, key: Date.now() });
@@ -1374,6 +1353,17 @@ export function MemorySection({
       void reloadExtractions();
     }
   }, [reloadExtractions]);
+
+  const onConfirmDeleteExtraction = useCallback(async () => {
+    if (!pendingExtractionDeleteId) return;
+    setIsDeletingExtraction(true);
+    try {
+      await onDeleteExtraction(pendingExtractionDeleteId);
+      setPendingExtractionDeleteId(null);
+    } finally {
+      setIsDeletingExtraction(false);
+    }
+  }, [onDeleteExtraction, pendingExtractionDeleteId]);
 
   const onClearExtractions = useCallback(async () => {
     if (!window.confirm(t('settings.memoryExtractionsClearConfirm'))) return;
@@ -2418,8 +2408,283 @@ export function MemorySection({
                     {t('settings.memoryIndexSave')}
                   </button>
                 </div>
+              ))}
+            </div>
+          ))
+        )}
+      </div>
+
+      <details className="library-group memory-extractions memory-collapsible-card">
+        <summary className="memory-details-summary">
+          <span className="memory-details-title">
+            {t('settings.memoryExtractions')}
+          </span>
+          {extractions.length > 0 ? (
+            <span className="filter-pill-count">{extractions.length}</span>
+          ) : null}
+          {extractions.some((r) => r.phase === 'running') ? (
+            <span
+              className="memory-extraction-pill is-running"
+              aria-label={t('settings.memoryExtractionPhaseRunning')}
+              title={t('settings.memoryExtractionPhaseRunning')}
+            >
+              {t('settings.memoryExtractionPhaseRunning')}
+            </span>
+          ) : null}
+        </summary>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            marginTop: 8,
+            marginBottom: 8,
+          }}
+        >
+          <span style={{ flex: 1, fontSize: 12, color: 'var(--text-muted)', margin: 0 }}>
+            {t('settings.memoryExtractionsHint')}
+          </span>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+          {extractions.length > 0 ? (
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => void onClearExtractions()}
+              title={t('settings.memoryExtractionsClearTitle')}
+            >
+              <Icon name="close" size={12} />{' '}
+              <span style={{ marginLeft: 4 }}>
+                {t('settings.memoryExtractionsClear')}
+              </span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => void reloadExtractions()}
+            disabled={isRefreshing}
+            title={t('settings.memoryExtractionsRefresh')}
+          >
+            <Icon name="refresh" size={12} className={isRefreshing ? 'icon-spin' : ''} />{' '}
+            <span style={{ marginLeft: 4 }}>
+              {isRefreshing ? t('settings.memoryExtractionsRefreshing') : t('settings.memoryExtractionsRefresh')}
+            </span>
+          </button>
+          </div>{/* end buttons */}
+        </div>{/* end hint+buttons row */}
+        {extractions.length === 0 ? (
+          <p className="library-empty">{t('settings.memoryExtractionsEmpty')}</p>
+        ) : (
+          <ul className="memory-extraction-list">
+            {extractions.map((record) => {
+              const desc = describeRecord(record, t);
+              const duration = formatDuration(record);
+              return (
+                <li
+                  key={record.id}
+                  className={`memory-extraction-item is-${desc.tone}`}
+                >
+                  <div className="memory-extraction-row">
+                    <span
+                      className={`memory-extraction-pill is-${desc.tone}`}
+                    >
+                      {desc.phaseLabel}
+                    </span>
+                    <span className="memory-extraction-meta memory-extraction-kind">
+                      {desc.kindLabel}
+                    </span>
+                    {record.provider ? (
+                      <span className="memory-extraction-meta">
+                        {record.provider.kind} · {record.provider.model} ·{' '}
+                        {record.provider.credentialSource === 'env'
+                          ? t('settings.memoryExtractionProviderEnv')
+                          : record.provider.credentialSource === 'memory-config'
+                            ? t('settings.memoryExtractionProviderOverride')
+                            : t('settings.memoryExtractionProviderMediaConfig')}
+                      </span>
+                    ) : null}
+                    <span
+                      className="memory-extraction-meta"
+                      title={new Date(record.startedAt).toLocaleString()}
+                    >
+                      {formatAbsoluteTime(record.startedAt, nowClock)} ·{' '}
+                      {formatRelativeTime(record.startedAt, nowClock)}
+                    </span>
+                    {duration ? (
+                      <span className="memory-extraction-meta">
+                        {t('settings.memoryExtractionDuration')} {duration}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="ghost memory-extraction-delete"
+                      onClick={() => setPendingExtractionDeleteId(record.id)}
+                      title={t('settings.memoryExtractionDelete')}
+                      aria-label={t('settings.memoryExtractionDelete')}
+                      style={{ marginLeft: 'auto', padding: '2px 6px' }}
+                    >
+                      <Icon name="close" size={12} />
+                    </button>
+                  </div>
+                  <div className="memory-extraction-preview">
+                    {record.userMessagePreview || '—'}
+                  </div>
+                  {desc.reasonLabel ? (
+                    <div className="memory-extraction-reason">
+                      {desc.reasonLabel}
+                    </div>
+                  ) : null}
+                  {record.phase === 'failed' && record.error ? (
+                    <div className="memory-extraction-reason">
+                      {record.error}
+                    </div>
+                  ) : null}
+                  {record.phase === 'success' &&
+                  typeof record.writtenCount === 'number' ? (
+                    <div className="memory-extraction-counts">
+                      {typeof record.proposedCount === 'number' ? (
+                        <span>
+                          {record.proposedCount}{' '}
+                          {t('settings.memoryExtractionProposed')}
+                        </span>
+                      ) : null}
+                      <span>
+                        {record.writtenCount}{' '}
+                        {t('settings.memoryExtractionWritten')}
+                      </span>
+                      {Array.isArray(record.writtenIds) &&
+                      record.writtenIds.length > 0 ? (
+                        <span className="memory-extraction-ids">
+                          {record.writtenIds.map((id: string) => (
+                            <button
+                              key={id}
+                              type="button"
+                              className="filter-pill"
+                              onClick={() => openPreview(id)}
+                              title={id}
+                            >
+                              {id}
+                            </button>
+                          ))}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {pendingExtractionDeleteId ? (
+          <div
+            className="modal-backdrop"
+            role="presentation"
+            onClick={() => {
+              if (isDeletingExtraction) return;
+              setPendingExtractionDeleteId(null);
+            }}
+          >
+            <div
+              className="modal modal-confirm"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-extraction-history-item-title"
+              aria-describedby="delete-extraction-history-item-body"
+              onKeyDown={(e) => {
+                if (e.key !== 'Escape' || isDeletingExtraction) return;
+                setPendingExtractionDeleteId(null);
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h2 id="delete-extraction-history-item-title">
+                {t('settings.memoryExtractionDeleteConfirmTitle')}
+              </h2>
+              <p
+                id="delete-extraction-history-item-body"
+                className="modal-confirm-message"
+              >
+                {t('settings.memoryExtractionDeleteConfirmBody')}
+              </p>
+              <div className="row">
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => setPendingExtractionDeleteId(null)}
+                  disabled={isDeletingExtraction}
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="primary danger"
+                  onClick={() => void onConfirmDeleteExtraction()}
+                  disabled={isDeletingExtraction}
+                  autoFocus
+                >
+                  {isDeletingExtraction ? t('settings.memoryExtractionDeleting') : t('common.delete')}
+                </button>
               </div>
-            </details>
+            </div>
+          </div>
+        ) : null}
+      </details>
+
+      <details className="library-group memory-collapsible-card">
+        <summary className="memory-details-summary">
+          <span className="memory-details-title">
+            {t('settings.memoryIndex')}
+          </span>
+        </summary>
+        <textarea
+          value={indexDraft ?? index}
+          onChange={(e) => setIndexDraft(e.target.value)}
+          rows={8}
+          style={{ width: '100%', marginTop: 8, fontFamily: 'monospace' }}
+        />
+        <div
+          style={{
+            display: 'flex',
+            gap: 8,
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            marginTop: 6,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span
+            className="hint"
+            style={{
+              fontSize: 11,
+              margin: 0,
+              color:
+                indexDraft !== null
+                  ? 'var(--text-warning, #b06a00)'
+                  : 'var(--text-muted, #888)',
+              fontWeight: indexDraft !== null ? 600 : 400,
+            }}
+          >
+            {indexDraft !== null
+              ? `● ${t('settings.memoryIndexUnsaved')} — ${t('settings.memoryIndexSaveHint')}`
+              : t('settings.memoryIndexSaveHint')}
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setIndexDraft(null)}
+              disabled={indexDraft === null}
+            >
+              {t('settings.memoryIndexReset')}
+            </button>
+            <button
+              type="button"
+              className="primary"
+              onClick={onSaveIndex}
+              disabled={busy || indexDraft === null}
+            >
+              {t('settings.memoryIndexSave')}
+            </button>
           </div>
         </details>
       </section>

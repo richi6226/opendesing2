@@ -95,6 +95,20 @@ export interface ChatRunListResponse {
   runs: ChatRunStatusResponse[];
 }
 
+export interface ChatRunLogEvent {
+  id: number;
+  event: string;
+  data: unknown;
+  timestamp: number;
+}
+
+export interface ChatRunLogResponse {
+  runId: string;
+  /** Use the last event id as the next `since` cursor for lossless polling. */
+  nextSince?: string | null;
+  events: ChatRunLogEvent[];
+}
+
 export interface ChatRunCancelResponse {
   ok: true;
 }

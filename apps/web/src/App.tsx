@@ -1422,6 +1422,7 @@ export function App() {
           daemonMediaProvidersFetchState={daemonMediaProvidersFetchState}
           mediaProvidersNotice={mediaProvidersNotice}
           onReloadMediaProviders={reloadMediaProvidersFromDaemon}
+          onProjectsRefresh={refreshProjects}
         />
       ) : null}
       <MemoryToast onOpenMemory={() => openSettings('memory')} />

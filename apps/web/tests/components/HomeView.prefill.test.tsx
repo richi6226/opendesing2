@@ -176,6 +176,16 @@ const AUTHORING_DEFAULT_SCENARIO_INPUTS = {
   topic: 'packaging a reusable workflow as an Open Design plugin',
 };
 
+const REFLY_DESIGN_SYSTEM = {
+  id: 'ds-refly',
+  title: 'Refly Design System',
+  category: 'Productivity & SaaS',
+  summary: 'Refly defaults',
+  source: 'user' as const,
+  status: 'published' as const,
+  isEditable: true,
+};
+
 const AUTHORING_APPLY_RESULT = {
   query: 'Create a plugin.',
   contextItems: [],
@@ -319,7 +329,7 @@ describe('HomeView prompt handoff', () => {
       />,
     );
 
-    fireEvent.click(await screen.findByTestId('home-hero-rail-create-plugin'));
+    await clickHomeShortcut('create-plugin');
 
     const input = await screen.findByTestId('home-hero-input');
     await waitFor(() => {
@@ -431,7 +441,7 @@ describe('HomeView prompt handoff', () => {
       />,
     );
 
-    fireEvent.click(await screen.findByTestId('home-hero-rail-create-plugin'));
+    await clickHomeShortcut('create-plugin');
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       '/api/plugins/od-new-generation/apply',
       expect.anything(),
@@ -493,6 +503,8 @@ describe('HomeView prompt handoff', () => {
     render(
       <HomeView
         projects={[]}
+        designSystems={[REFLY_DESIGN_SYSTEM]}
+        defaultDesignSystemId="ds-refly"
         onSubmit={onSubmit}
         onOpenProject={() => undefined}
         onViewAllProjects={() => undefined}
@@ -502,11 +514,24 @@ describe('HomeView prompt handoff', () => {
     fireEvent.click(await screen.findByTestId('home-hero-rail-prototype'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('home-hero-active-plugin').textContent).toContain('Prototype');
+      expect(screen.getByTestId('home-hero-active-type-chip').textContent).toContain('Prototype');
     });
     expect(fetchMock.mock.calls.some(([url]) => (
       typeof url === 'string' && url.includes('/api/plugins/example-web-prototype/apply')
     ))).toBe(false);
+    expect(
+      screen.getByTestId('home-hero-footer-option-designSystem').textContent,
+    ).toContain('Auto');
+    expect(screen.getByTestId('home-hero-footer-option-fidelity')).toBeTruthy();
+    expect(screen.getByTestId('home-hero-footer-option-designSystem')).toBeTruthy();
+    expect((screen.getByTestId('home-hero-input') as HTMLTextAreaElement).value).toBe('');
+    expect(screen.getByTestId('home-hero-plugin-presets')).toBeTruthy();
+    expect(screen.queryByTestId('home-hero-prompt-slot-fidelity')).toBeNull();
+    expect(screen.queryByTestId('home-hero-prompt-slot-artifactKind')).toBeNull();
+    expect(screen.queryByTestId('home-hero-prompt-slot-designSystem')).toBeNull();
+    expect(screen.queryByTestId('home-hero-prompt-slot-template')).toBeNull();
+    expect(screen.queryByTestId('plugin-inputs-form')).toBeNull();
+
     fireEvent.change(screen.getByTestId('home-hero-input'), {
       target: { value: 'Build a pricing-page prototype.' },
     });
@@ -524,7 +549,7 @@ describe('HomeView prompt handoff', () => {
         artifactKind: 'web prototype',
         fidelity: 'high-fidelity',
         audience: 'product evaluators',
-        designSystem: 'the active project design system',
+        designSystem: 'Refly Design System',
         template: 'the bundled web prototype seed',
       },
     });
@@ -532,6 +557,11 @@ describe('HomeView prompt handoff', () => {
       pluginId: 'example-web-prototype',
       projectKind: 'prototype',
       prompt: 'Build a pricing-page prototype.',
+      designSystemId: 'ds-refly',
+      projectMetadata: expect.objectContaining({
+        kind: 'prototype',
+        fidelity: 'high-fidelity',
+      }),
     })));
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -737,7 +767,7 @@ describe('HomeView prompt handoff', () => {
       />,
     );
 
-    fireEvent.click(await screen.findByTestId('home-hero-rail-create-plugin'));
+    await clickHomeShortcut('create-plugin');
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       '/api/plugins/od-plugin-authoring/apply',
       expect.anything(),
@@ -790,7 +820,7 @@ describe('HomeView prompt handoff', () => {
       />,
     );
 
-    fireEvent.click(await screen.findByTestId('home-hero-rail-create-plugin'));
+    await clickHomeShortcut('create-plugin');
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       '/api/plugins/od-plugin-authoring/apply',
       expect.anything(),
@@ -853,7 +883,7 @@ describe('HomeView prompt handoff', () => {
       />,
     );
 
-    fireEvent.click(await screen.findByTestId('home-hero-rail-create-plugin'));
+    await clickHomeShortcut('create-plugin');
     fireEvent.click(await screen.findByTestId('home-hero-submit'));
     expect(onSubmit).not.toHaveBeenCalled();
 
@@ -872,3 +902,10 @@ describe('HomeView prompt handoff', () => {
     }));
   });
 });
+
+async function clickHomeShortcut(id: string) {
+  const trigger = await screen.findByTestId('home-hero-shortcuts-trigger');
+  await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByTestId(`home-hero-rail-${id}`));
+}

@@ -120,6 +120,14 @@ export type ManualEditPendingStyleSave = {
 };
 type PreviewViewportId = 'desktop' | 'tablet' | 'mobile';
 type PreviewCanvasSize = { width: number; height: number };
+type CommentPreviewCanvasOptions = {
+  boardMode: boolean;
+  sidePanelCollapsed: boolean;
+  viewport?: PreviewViewportId;
+};
+type PreviewScaleOptions = {
+  canvasPadding?: number;
+};
 type PreviewViewportPreset = {
   id: PreviewViewportId;
   width: number | null;
@@ -181,6 +189,15 @@ const PREVIEW_VIEWPORT_PRESETS: PreviewViewportPreset[] = [
     titleKey: 'fileViewer.viewportMobileTitle',
   },
 ];
+const COMMENT_SIDE_DOCK_WIDTH = 320;
+const COMMENT_SIDE_DOCK_RAIL_WIDTH = 42;
+const COMMENT_SIDE_DOCK_GAP = 12;
+const COMMENT_SIDE_DOCK_PADDING = 8;
+const COMMENT_SIDE_DOCK_NON_DESKTOP_PADDING = 24;
+const COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH = 280;
+const COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT = 220;
+const COMMENT_SIDE_DOCK_STACKED_HEIGHT_DEDUCTION =
+  (COMMENT_SIDE_DOCK_PADDING * 2) + COMMENT_SIDE_DOCK_GAP + COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT;
 
 // The five basic style facets the inspect panel exposes. Kept narrow on
 // purpose — open-slide's design tokens panel only edits global tokens, so
@@ -465,10 +482,11 @@ function previewViewportStyle(
   viewport: PreviewViewportId,
   previewScale = 1,
   canvasSize?: PreviewCanvasSize,
+  options?: PreviewScaleOptions,
 ): CSSProperties & Record<string, string | number> {
   const preset = PREVIEW_VIEWPORT_PRESETS.find((item) => item.id === viewport) ?? PREVIEW_VIEWPORT_PRESETS[0]!;
   if (!preset.width) return {};
-  const effectiveScale = effectivePreviewScale(viewport, previewScale, canvasSize);
+  const effectiveScale = effectivePreviewScale(viewport, previewScale, canvasSize, options);
   return {
     '--preview-viewport-width': `${preset.width}px`,
     '--preview-viewport-height': `${preset.height}px`,
@@ -477,15 +495,51 @@ function previewViewportStyle(
   };
 }
 
+export function commentPreviewCanvasSize(
+  canvasSize: PreviewCanvasSize | undefined,
+  options: CommentPreviewCanvasOptions,
+): PreviewCanvasSize | undefined {
+  if (!canvasSize || !options.boardMode) return canvasSize;
+  const dockPadding = options.viewport && options.viewport !== 'desktop'
+    ? COMMENT_SIDE_DOCK_NON_DESKTOP_PADDING
+    : COMMENT_SIDE_DOCK_PADDING;
+  const sideDockWidth = options.sidePanelCollapsed ? COMMENT_SIDE_DOCK_RAIL_WIDTH : COMMENT_SIDE_DOCK_WIDTH;
+  const dockedWidth = canvasSize.width - (dockPadding * 2) - COMMENT_SIDE_DOCK_GAP - sideDockWidth;
+  if (usesStackedCommentSideDock(canvasSize, options)) {
+    return {
+      width: Math.max(1, canvasSize.width - (COMMENT_SIDE_DOCK_PADDING * 2)),
+      height: Math.max(1, canvasSize.height - COMMENT_SIDE_DOCK_STACKED_HEIGHT_DEDUCTION),
+    };
+  }
+  return {
+    width: Math.max(1, dockedWidth),
+    height: Math.max(1, canvasSize.height - (dockPadding * 2)),
+  };
+}
+
+function usesStackedCommentSideDock(
+  canvasSize: PreviewCanvasSize | undefined,
+  options: CommentPreviewCanvasOptions,
+) {
+  if (!canvasSize || !options.boardMode) return false;
+  const dockPadding = options.viewport && options.viewport !== 'desktop'
+    ? COMMENT_SIDE_DOCK_NON_DESKTOP_PADDING
+    : COMMENT_SIDE_DOCK_PADDING;
+  const sideDockWidth = options.sidePanelCollapsed ? COMMENT_SIDE_DOCK_RAIL_WIDTH : COMMENT_SIDE_DOCK_WIDTH;
+  const dockedWidth = canvasSize.width - (dockPadding * 2) - COMMENT_SIDE_DOCK_GAP - sideDockWidth;
+  return dockedWidth < COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH;
+}
+
 export function effectivePreviewScale(
   viewport: PreviewViewportId,
   previewScale: number,
   canvasSize?: PreviewCanvasSize,
+  options?: PreviewScaleOptions,
 ) {
   if (viewport === 'desktop') return previewScale;
   const preset = PREVIEW_VIEWPORT_PRESETS.find((item) => item.id === viewport);
   if (!preset?.width || !preset.height || !canvasSize?.width || !canvasSize.height) return previewScale;
-  const canvasPadding = 48;
+  const canvasPadding = options?.canvasPadding ?? 48;
   const availableWidth = Math.max(1, canvasSize.width - canvasPadding);
   const availableHeight = Math.max(1, canvasSize.height - canvasPadding);
   const fitScale = Math.min(1, availableWidth / preset.width, availableHeight / preset.height);
@@ -1864,7 +1918,6 @@ export function CommentSidePanel({
   selectedIds,
   collapsed,
   onCollapsedChange,
-  onClose,
   onToggleSelect,
   onClearSelection,
   onReply,
@@ -1876,7 +1929,6 @@ export function CommentSidePanel({
   selectedIds: Set<string>;
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
-  onClose: () => void;
   onToggleSelect: (commentId: string) => void;
   onClearSelection: () => void;
   onReply: (comment: PreviewComment) => void;
@@ -1888,15 +1940,44 @@ export function CommentSidePanel({
   const visibleSelectedIds = new Set(comments.filter((comment) => selectedIds.has(comment.id)).map((comment) => comment.id));
   const selectedCount = visibleSelectedIds.size;
   const commentsLabel = t('chat.tabComments');
+  const collapsedRailRef = useRef<HTMLButtonElement | null>(null);
+  const expandedToggleRef = useRef<HTMLButtonElement | null>(null);
+  const pendingToggleFocusRef = useRef<'collapsed' | 'expanded' | null>(null);
+  const panelId = useId();
+
+  useEffect(() => {
+    const target =
+      pendingToggleFocusRef.current === 'collapsed'
+        ? collapsedRailRef.current
+        : pendingToggleFocusRef.current === 'expanded'
+          ? expandedToggleRef.current
+          : null;
+    if (!target) return;
+    pendingToggleFocusRef.current = null;
+    target.focus();
+  }, [collapsed]);
+
+  const handleCollapsedChange = (nextCollapsed: boolean) => {
+    const activeElement = document.activeElement;
+    const activeToggle = nextCollapsed ? expandedToggleRef.current : collapsedRailRef.current;
+    if (activeElement === activeToggle) {
+      pendingToggleFocusRef.current = nextCollapsed ? 'collapsed' : 'expanded';
+    }
+    onCollapsedChange(nextCollapsed);
+  };
+
   if (collapsed) {
     return (
       <button
+        ref={collapsedRailRef}
         type="button"
         className="comment-side-rail"
         data-testid="comment-side-collapsed-rail"
         aria-label={t('preview.showSidebar', { label: commentsLabel })}
+        aria-controls={panelId}
+        aria-expanded={false}
         title={t('preview.showSidebar', { label: commentsLabel })}
-        onClick={() => onCollapsedChange(false)}
+        onClick={() => handleCollapsedChange(false)}
       >
         <Icon name="comment" size={14} />
         <span>{commentsLabel}</span>
@@ -1906,20 +1987,23 @@ export function CommentSidePanel({
   }
 
   return (
-    <aside className="comment-side-panel" data-testid="comment-side-panel" aria-label={commentsLabel}>
+    <aside id={panelId} className="comment-side-panel" data-testid="comment-side-panel" aria-label={commentsLabel}>
       <div className="comment-side-header">
         <div className="comment-side-title">
           <Icon name="comment" size={14} />
           <span>{commentsLabel}</span>
         </div>
         <button
+          ref={expandedToggleRef}
           type="button"
-          className="comment-side-close"
-          aria-label={t('common.close')}
-          title={t('common.close')}
-          onClick={onClose}
+          className="comment-side-collapse"
+          aria-label={t('preview.hideSidebar', { label: commentsLabel })}
+          aria-controls={panelId}
+          aria-expanded={true}
+          title={t('preview.hideSidebar', { label: commentsLabel })}
+          onClick={() => handleCollapsedChange(true)}
         >
-          <Icon name="close" size={12} />
+          <Icon name="chevron-right" size={14} />
         </button>
       </div>
       <div className="comment-side-list">
@@ -1984,6 +2068,50 @@ export function CommentSidePanel({
         </div>
       ) : null}
     </aside>
+  );
+}
+
+function CommentSideDock({
+  comments,
+  selectedIds,
+  collapsed,
+  onCollapsedChange,
+  onToggleSelect,
+  onClearSelection,
+  onReply,
+  onSendSelected,
+  sending,
+  t,
+}: {
+  comments: PreviewComment[];
+  selectedIds: Set<string>;
+  collapsed: boolean;
+  onCollapsedChange: (collapsed: boolean) => void;
+  onToggleSelect: (commentId: string) => void;
+  onClearSelection: () => void;
+  onReply: (comment: PreviewComment) => void;
+  onSendSelected: () => void | Promise<void>;
+  sending: boolean;
+  t: TranslateFn;
+}) {
+  return (
+    <div
+      className={`comment-side-dock${collapsed ? ' collapsed' : ''}`}
+      data-testid="comment-side-dock"
+    >
+      <CommentSidePanel
+        comments={comments}
+        selectedIds={selectedIds}
+        collapsed={collapsed}
+        onCollapsedChange={onCollapsedChange}
+        onToggleSelect={onToggleSelect}
+        onClearSelection={onClearSelection}
+        onReply={onReply}
+        onSendSelected={onSendSelected}
+        sending={sending}
+        t={t}
+      />
+    </div>
   );
 }
 
@@ -3709,6 +3837,16 @@ function HtmlViewer({
   const [strokePoints, setStrokePoints] = useState<StrokePoint[]>([]);
   const previewStateKey = `${projectId}:${file.name}`;
   const previewScale = zoom / 100;
+  const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, {
+    boardMode,
+    sidePanelCollapsed: commentSidePanelCollapsed,
+    viewport: previewViewport,
+  });
+  const boardSideDockStacked = usesStackedCommentSideDock(previewBodySize, {
+    boardMode,
+    sidePanelCollapsed: commentSidePanelCollapsed,
+    viewport: previewViewport,
+  });
 
   function deploymentMapForCurrentFile(items: WebDeploymentInfo[]) {
     const next: Partial<Record<WebDeployProviderId, WebDeploymentInfo>> = {};
@@ -3832,7 +3970,13 @@ function HtmlViewer({
   const [slideState, setSlideState] = useState<SlideState | null>(
     () => htmlPreviewSlideState.get(previewStateKey) ?? null,
   );
-  const overlayPreviewScale = effectivePreviewScale(previewViewport, previewScale, previewBodySize);
+  const boardPreviewScaleOptions = boardMode ? { canvasPadding: 0 } : undefined;
+  const overlayPreviewScale = effectivePreviewScale(
+    previewViewport,
+    previewScale,
+    boardPreviewCanvasSize,
+    boardPreviewScaleOptions,
+  );
   const shareRef = useRef<HTMLDivElement | null>(null);
   const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -5404,6 +5548,69 @@ function HtmlViewer({
   };
   const boardAvailable = mode === 'preview' && source !== null;
   const showPreviewToolbarControls = mode === 'preview';
+  const commentPreviewLayoutClass = [
+    'comment-preview-layer',
+    boardMode ? 'comment-preview-layer-with-side-dock' : '',
+    boardMode && commentSidePanelCollapsed ? 'comment-preview-layer-dock-collapsed' : '',
+    boardSideDockStacked ? 'comment-preview-layer-side-dock-stacked' : '',
+  ].filter(Boolean).join(' ');
+  const commentSidePanel = boardMode ? (
+    <CommentSideDock
+      comments={visibleSideComments}
+      selectedIds={selectedSideCommentIds}
+      collapsed={commentSidePanelCollapsed}
+      onCollapsedChange={setCommentSidePanelCollapsed}
+      onToggleSelect={(commentId) => {
+        setSelectedSideCommentIds((current) => {
+          const next = new Set(current);
+          if (next.has(commentId)) next.delete(commentId);
+          else next.add(commentId);
+          return next;
+        });
+      }}
+      onClearSelection={() => setSelectedSideCommentIds(new Set())}
+      onReply={(comment) => {
+        // Reply == edit on a flat-thread model: prefill the popover
+        // with the existing note so the user sees and mutates the
+        // current text. Save runs through the same upsert path;
+        // matching project/conv/file/element updates note in place
+        // rather than creating a new row.
+        const snapshot = liveSnapshotForComment(comment, liveCommentTargets) ?? {
+          filePath: comment.filePath,
+          elementId: comment.elementId,
+          selector: comment.selector,
+          label: comment.label,
+          text: comment.text,
+          position: comment.position,
+          htmlHint: comment.htmlHint,
+          selectionKind: comment.selectionKind ?? 'element',
+          memberCount: comment.memberCount,
+          podMembers: comment.podMembers,
+        };
+        setActiveCommentTarget(snapshot);
+        setHoveredCommentTarget(snapshot);
+        setActivePreviewCommentId(comment.id);
+        setCommentDraft(comment.note);
+        setQueuedBoardNotes([]);
+      }}
+      onSendSelected={async () => {
+        if (!onSendBoardCommentAttachments) return;
+        const selected = visibleSideComments.filter(
+          (comment) => selectedSideCommentIds.has(comment.id),
+        );
+        if (selected.length === 0) return;
+        setSendingBoardBatch(true);
+        try {
+          await onSendBoardCommentAttachments(commentsToAttachments(selected));
+          setSelectedSideCommentIds(new Set());
+        } finally {
+          setSendingBoardBatch(false);
+        }
+      }}
+      sending={sendingBoardBatch || streaming}
+      t={t}
+    />
+  ) : null;
 
   return (
     <div className="viewer html-viewer">
@@ -5948,8 +6155,9 @@ function HtmlViewer({
           <div className="viewer-empty">{t('fileViewer.loading')}</div>
         ) : mode === 'preview' ? (
           <div
-            className={`${manualEditMode ? 'manual-edit-workspace' : 'comment-preview-layer'} preview-viewport preview-viewport-${previewViewport}`}
-            style={previewViewportStyle(previewViewport, previewScale, previewBodySize)}
+            className={`${manualEditMode ? 'manual-edit-workspace' : commentPreviewLayoutClass} preview-viewport preview-viewport-${previewViewport}`}
+            data-testid={manualEditMode ? undefined : 'comment-preview-layout'}
+            style={previewViewportStyle(previewViewport, previewScale, boardPreviewCanvasSize, boardPreviewScaleOptions)}
           >
             {manualEditMode ? (
               <ManualEditPanel
@@ -5996,211 +6204,212 @@ function HtmlViewer({
                 }}
               />
             ) : null}
-            <div className={manualEditMode ? 'manual-edit-canvas' : 'comment-frame-clip'}>
-              <div
-                style={
-                  manualEditMode
-                    ? manualEditPreviewShellStyle(previewViewport, previewScale, manualEditViewportWidth)
-                    : previewScaleShellStyle(previewViewport, previewScale)
-                }
-              >
-                <PreviewDrawOverlay
-                  active={drawOverlayOpen}
-                  onActiveChange={setDrawOverlayOpen}
-                  onModeChange={setDrawOverlayMode}
-                  captureTarget={drawClickSelectionMode ? activeCommentTarget : null}
-                  filePath={file.name}
-                  sendDisabled={streaming}
-                  sendDisabledReason="当前正有任务在执行"
-                >
-                  <div className="artifact-preview-transport-stack">
-                    <iframe
-                      ref={urlPreviewIframeRef}
-                      data-testid={useUrlLoadPreview ? 'artifact-preview-frame' : 'artifact-preview-frame-url-load'}
-                      data-od-render-mode="url-load"
-                      data-od-active={useUrlLoadPreview ? 'true' : 'false'}
-                      aria-hidden={useUrlLoadPreview ? undefined : true}
-                      tabIndex={useUrlLoadPreview ? 0 : -1}
-                      title={file.name}
-                      sandbox="allow-scripts allow-downloads"
-                      src={urlTransportSrc}
-                      onLoad={() => {
-                        const frame = urlPreviewIframeRef.current;
-                        if (useUrlLoadPreview) iframeRef.current = frame;
-                        dcViewportRestoreAtRef.current = Date.now();
-                        frame?.contentWindow?.postMessage({
-                          type: '__dc_set_viewport',
-                          ...dcViewportRef.current,
-                        }, '*');
-                        syncBridgeModes(frame);
-                        if (useUrlLoadPreview) restorePreviewScrollPosition();
-                      }}
-                    />
-                    <iframe
-                      key={srcDocTransportResetKey}
-                      ref={srcDocPreviewIframeRef}
-                      data-testid={useUrlLoadPreview ? 'artifact-preview-frame-srcdoc' : 'artifact-preview-frame'}
-                      data-od-render-mode="srcdoc"
-                      data-od-active={useUrlLoadPreview ? 'false' : 'true'}
-                      aria-hidden={useUrlLoadPreview ? true : undefined}
-                      tabIndex={useUrlLoadPreview ? -1 : 0}
-                      title={file.name}
-                      sandbox="allow-scripts allow-downloads"
-                      srcDoc={srcDocTransportContent}
-                      onLoad={() => {
-                        const frame = srcDocPreviewIframeRef.current;
-                        if (!useUrlLoadPreview) iframeRef.current = frame;
-                        // Belt-and-suspenders for the ready handshake: if the
-                        // postMessage racing the parent's listener registration
-                        // ever loses, the load event still tells us the shell
-                        // script ran to completion.
-                        if (useLazySrcDocTransport) setSrcDocShellReady(true);
-                        activateSrcDocTransport(frame);
-                        dcViewportRestoreAtRef.current = Date.now();
-                        frame?.contentWindow?.postMessage({
-                          type: '__dc_set_viewport',
-                          ...dcViewportRef.current,
-                        }, '*');
-                        replayInspectOverridesToIframe(frame);
-                        syncBridgeModes(frame);
-                        if (!useUrlLoadPreview) restorePreviewScrollPosition();
-                      }}
-                    />
-                  </div>
-                </PreviewDrawOverlay>
-              </div>
-            </div>
-            {(boardMode || drawClickSelectionMode) ? (
-              <CommentPreviewOverlays
-                comments={boardMode ? visibleSideComments : []}
-                liveTargets={liveCommentTargets}
-                hoveredTarget={hoveredCommentTarget}
-                hoveredPodMemberId={hoveredPodMemberId}
-                activeTarget={activeCommentTarget}
-                boardTool={boardTool}
-                scale={overlayPreviewScale}
-                strokePoints={strokePoints}
-                onOpenComment={(comment, snapshot) => {
-                  setActiveCommentTarget(snapshot);
-                  setHoveredCommentTarget(snapshot);
-                  setActivePreviewCommentId(comment.id);
-                  setCommentDraft(comment.note);
-                  setQueuedBoardNotes([]);
-                }}
-              />
-            ) : null}
-            {commentSavedToast ? (
-              <div className="comment-toast-anchor">
-                <Toast
-                  message={commentSavedToast}
-                  ttlMs={2200}
-                  onDismiss={() => setCommentSavedToast(null)}
-                />
-              </div>
-            ) : null}
-            {templateSavedToast ? (
-              <div className="comment-toast-anchor">
-                <Toast
-                  message={templateSavedToast}
-                  ttlMs={2200}
-                  onDismiss={() => setTemplateSavedToast(null)}
-                />
-              </div>
-            ) : null}
-            {boardMode && activeCommentTarget ? (
-              <BoardComposerPopover
-                target={activeCommentTarget}
-                existing={visibleSideComments.find((comment) => comment.elementId === activeCommentTarget.elementId) ?? null}
-                draft={commentDraft}
-                notes={queuedBoardNotes}
-                onDraft={setCommentDraft}
-                onAddDraft={queueCurrentDraft}
-                onRemoveQueuedNote={(index) =>
-                  setQueuedBoardNotes((current) => current.filter((_, currentIndex) => currentIndex !== index))
-                }
-                onClose={clearBoardComposer}
-                onSaveComment={savePersistentComment}
-                onSendBatch={sendBoardBatch}
-                onRemove={async (commentId) => {
-                  if (!onRemovePreviewComment) return;
-                  await onRemovePreviewComment(commentId);
-                  clearBoardComposer();
-                }}
-                onRemoveMember={(elementId) => {
-                  setActiveCommentTarget((current) => {
-                    const { next, shouldClose } = applyPodMemberRemoval(current, elementId);
-                    if (shouldClose) clearBoardComposer();
-                    return next;
-                  });
-                  setHoveredPodMemberId((current) => (current === elementId ? null : current));
-                }}
-                onHoverMember={setHoveredPodMemberId}
-                sending={sendingBoardBatch || streaming}
-                t={t}
-              />
-            ) : null}
-            {boardMode ? (
-              <CommentSidePanel
-                comments={visibleSideComments}
-                selectedIds={selectedSideCommentIds}
-                collapsed={commentSidePanelCollapsed}
-                onCollapsedChange={setCommentSidePanelCollapsed}
-                onClose={() => {
-                  setBoardMode(false);
-                  setCommentSidePanelCollapsed(false);
-                  clearBoardComposer();
-                }}
-                onToggleSelect={(commentId) => {
-                  setSelectedSideCommentIds((current) => {
-                    const next = new Set(current);
-                    if (next.has(commentId)) next.delete(commentId);
-                    else next.add(commentId);
-                    return next;
-                  });
-                }}
-                onClearSelection={() => setSelectedSideCommentIds(new Set())}
-                onReply={(comment) => {
-                  // Reply == edit on a flat-thread model: prefill the
-                  // popover with the existing note so the user sees and
-                  // mutates the current text. Save runs through the
-                  // same upsert path; matching project/conv/file/element
-                  // updates note in place rather than creating a new row.
-                  const snapshot = liveSnapshotForComment(comment, liveCommentTargets) ?? {
-                    filePath: comment.filePath,
-                    elementId: comment.elementId,
-                    selector: comment.selector,
-                    label: comment.label,
-                    text: comment.text,
-                    position: comment.position,
-                    htmlHint: comment.htmlHint,
-                    selectionKind: comment.selectionKind ?? 'element',
-                    memberCount: comment.memberCount,
-                    podMembers: comment.podMembers,
-                  };
-                  setActiveCommentTarget(snapshot);
-                  setHoveredCommentTarget(snapshot);
-                  setActivePreviewCommentId(comment.id);
-                  setCommentDraft(comment.note);
-                  setQueuedBoardNotes([]);
-                }}
-                onSendSelected={async () => {
-                  if (!onSendBoardCommentAttachments) return;
-                  const selected = visibleSideComments.filter(
-                    (comment) => selectedSideCommentIds.has(comment.id),
-                  );
-                  if (selected.length === 0) return;
-                  setSendingBoardBatch(true);
-                  try {
-                    await onSendBoardCommentAttachments(commentsToAttachments(selected));
-                    setSelectedSideCommentIds(new Set());
-                  } finally {
-                    setSendingBoardBatch(false);
+            <div
+              className={manualEditMode ? 'manual-edit-canvas' : 'comment-preview-canvas'}
+              data-testid={manualEditMode ? undefined : 'comment-preview-canvas'}
+            >
+              <div className={manualEditMode ? undefined : 'comment-frame-clip'}>
+                <div
+                  style={
+                    manualEditMode
+                      ? manualEditPreviewShellStyle(previewViewport, previewScale, manualEditViewportWidth)
+                      : previewScaleShellStyle(previewViewport, previewScale)
                   }
-                }}
-                sending={sendingBoardBatch || streaming}
-                t={t}
-              />
-            ) : null}
+                >
+                  <PreviewDrawOverlay
+                    active={drawOverlayOpen}
+                    onActiveChange={setDrawOverlayOpen}
+                    onModeChange={setDrawOverlayMode}
+                    captureTarget={drawClickSelectionMode ? activeCommentTarget : null}
+                    filePath={file.name}
+                    sendDisabled={streaming}
+                    sendDisabledReason="当前正有任务在执行"
+                  >
+                    <div className="artifact-preview-transport-stack">
+                      <iframe
+                        ref={urlPreviewIframeRef}
+                        data-testid={useUrlLoadPreview ? 'artifact-preview-frame' : 'artifact-preview-frame-url-load'}
+                        data-od-render-mode="url-load"
+                        data-od-active={useUrlLoadPreview ? 'true' : 'false'}
+                        aria-hidden={useUrlLoadPreview ? undefined : true}
+                        tabIndex={useUrlLoadPreview ? 0 : -1}
+                        title={file.name}
+                        sandbox="allow-scripts allow-downloads"
+                        src={urlTransportSrc}
+                        onLoad={() => {
+                          const frame = urlPreviewIframeRef.current;
+                          if (useUrlLoadPreview) iframeRef.current = frame;
+                          dcViewportRestoreAtRef.current = Date.now();
+                          frame?.contentWindow?.postMessage({
+                            type: '__dc_set_viewport',
+                            ...dcViewportRef.current,
+                          }, '*');
+                          syncBridgeModes(frame);
+                          if (useUrlLoadPreview) restorePreviewScrollPosition();
+                        }}
+                      />
+                      <iframe
+                        key={srcDocTransportResetKey}
+                        ref={srcDocPreviewIframeRef}
+                        data-testid={useUrlLoadPreview ? 'artifact-preview-frame-srcdoc' : 'artifact-preview-frame'}
+                        data-od-render-mode="srcdoc"
+                        data-od-active={useUrlLoadPreview ? 'false' : 'true'}
+                        aria-hidden={useUrlLoadPreview ? true : undefined}
+                        tabIndex={useUrlLoadPreview ? -1 : 0}
+                        title={file.name}
+                        sandbox="allow-scripts allow-downloads"
+                        srcDoc={srcDocTransportContent}
+                        onLoad={() => {
+                          const frame = srcDocPreviewIframeRef.current;
+                          if (!useUrlLoadPreview) iframeRef.current = frame;
+                          // Belt-and-suspenders for the ready handshake: if the
+                          // postMessage racing the parent's listener registration
+                          // ever loses, the load event still tells us the shell
+                          // script ran to completion.
+                          if (useLazySrcDocTransport) setSrcDocShellReady(true);
+                          activateSrcDocTransport(frame);
+                          dcViewportRestoreAtRef.current = Date.now();
+                          frame?.contentWindow?.postMessage({
+                            type: '__dc_set_viewport',
+                            ...dcViewportRef.current,
+                          }, '*');
+                          replayInspectOverridesToIframe(frame);
+                          syncBridgeModes(frame);
+                          if (!useUrlLoadPreview) restorePreviewScrollPosition();
+                        }}
+                      />
+                    </div>
+                  </PreviewDrawOverlay>
+                </div>
+              </div>
+              {(boardMode || drawClickSelectionMode) ? (
+                <CommentPreviewOverlays
+                  comments={boardMode ? visibleSideComments : []}
+                  liveTargets={liveCommentTargets}
+                  hoveredTarget={hoveredCommentTarget}
+                  hoveredPodMemberId={hoveredPodMemberId}
+                  activeTarget={activeCommentTarget}
+                  boardTool={boardTool}
+                  scale={overlayPreviewScale}
+                  strokePoints={strokePoints}
+                  onOpenComment={(comment, snapshot) => {
+                    setActiveCommentTarget(snapshot);
+                    setHoveredCommentTarget(snapshot);
+                    setActivePreviewCommentId(comment.id);
+                    setCommentDraft(comment.note);
+                    setQueuedBoardNotes([]);
+                  }}
+                />
+              ) : null}
+              {commentSavedToast ? (
+                <div className="comment-toast-anchor">
+                  <Toast
+                    message={commentSavedToast}
+                    ttlMs={2200}
+                    onDismiss={() => setCommentSavedToast(null)}
+                  />
+                </div>
+              ) : null}
+              {templateSavedToast ? (
+                <div className="comment-toast-anchor">
+                  <Toast
+                    message={templateSavedToast}
+                    ttlMs={2200}
+                    onDismiss={() => setTemplateSavedToast(null)}
+                  />
+                </div>
+              ) : null}
+              {boardMode && activeCommentTarget ? (
+                <BoardComposerPopover
+                  target={activeCommentTarget}
+                  existing={visibleSideComments.find((comment) => comment.elementId === activeCommentTarget.elementId) ?? null}
+                  draft={commentDraft}
+                  notes={queuedBoardNotes}
+                  onDraft={setCommentDraft}
+                  onAddDraft={queueCurrentDraft}
+                  onRemoveQueuedNote={(index) =>
+                    setQueuedBoardNotes((current) => current.filter((_, currentIndex) => currentIndex !== index))
+                  }
+                  onClose={clearBoardComposer}
+                  onSaveComment={savePersistentComment}
+                  onSendBatch={sendBoardBatch}
+                  onRemove={async (commentId) => {
+                    if (!onRemovePreviewComment) return;
+                    await onRemovePreviewComment(commentId);
+                    clearBoardComposer();
+                  }}
+                  onRemoveMember={(elementId) => {
+                    setActiveCommentTarget((current) => {
+                      const { next, shouldClose } = applyPodMemberRemoval(current, elementId);
+                      if (shouldClose) clearBoardComposer();
+                      return next;
+                    });
+                    setHoveredPodMemberId((current) => (current === elementId ? null : current));
+                  }}
+                  onHoverMember={setHoveredPodMemberId}
+                  sending={sendingBoardBatch || streaming}
+                  t={t}
+                />
+              ) : null}
+              {/*
+                Hint banner for Inspect / Picker modes. The bridge in
+                `apps/web/src/runtime/srcdoc.ts` posts `od:comment-targets`
+                with every element annotated with `data-od-id` /
+                `data-screen-label`, so `liveCommentTargets.size` is the
+                authoritative annotation count for the current artifact.
+
+                Two states:
+                - "has targets": the existing copy ("Click any element with
+                  `data-od-id` to tune its style.") for users who just don't
+                  see the crosshair cursor.
+                - "no targets" (issue #890): a freeform-generated artifact
+                  (e.g. PRD → HTML through a Claude-Code-compatible CLI
+                  without a skill) ships zero `data-od-id` annotations. The
+                  bridge's click handler walks up to <html>, finds nothing,
+                  and bails — clicks no-op silently. The static copy made
+                  this look broken; the empty-state copy explains what's
+                  missing and how to fix it. Mirrored across Inspect and
+                  Picker because the failure surface is identical.
+              */}
+              {(inspectMode || (boardMode && boardTool === 'inspect'))
+                && openHintBox
+                && !activeInspectTarget
+                && !activeCommentTarget ? (
+                <div
+                  className="inspect-empty-hint-container"
+                  data-testid="inspect-empty-hint-container"
+                >
+                  {liveCommentTargets.size === 0 ? (
+                    <div
+                      className="inspect-empty-hint"
+                      data-testid="inspect-empty-hint-no-targets"
+                    >
+                      This artifact has no <code>data-od-id</code>{' '}
+                      annotations yet — ask the agent to add them to the
+                      sections you want to{' '}
+                      {inspectMode ? 'inspect' : 'comment on'}.
+                    </div>
+                  ) : (
+                    <div
+                      className="inspect-empty-hint"
+                      data-testid="inspect-empty-hint"
+                    >
+                      Click any element with <code>data-od-id</code> to{' '}
+                      {inspectMode ? 'tune its style' : 'leave a comment'}.
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    title="Close Inspect Hint"
+                    aria-label="Close Inspect Hint"
+                    onClick={() => setOpenHintBox(false)}
+                    className="orbit-artifact-ghost"
+                  >
+                    <Icon className="" name="close" size={12} />
+                  </button>
+                </div>
+              ) : null}
+            </div>
             {inspectMode && activeInspectTarget ? (
               <InspectPanel
                 target={activeInspectTarget}
@@ -6232,66 +6441,7 @@ function HtmlViewer({
                 error={inspectError}
               />
             ) : null}
-            {/*
-              Hint banner for Inspect / Picker modes. The bridge in
-              `apps/web/src/runtime/srcdoc.ts` posts `od:comment-targets`
-              with every element annotated with `data-od-id` /
-              `data-screen-label`, so `liveCommentTargets.size` is the
-              authoritative annotation count for the current artifact.
-
-              Two states:
-              - "has targets": the existing copy ("Click any element with
-                `data-od-id` to tune its style.") for users who just don't
-                see the crosshair cursor.
-              - "no targets" (issue #890): a freeform-generated artifact
-                (e.g. PRD → HTML through a Claude-Code-compatible CLI
-                without a skill) ships zero `data-od-id` annotations. The
-                bridge's click handler walks up to <html>, finds nothing,
-                and bails — clicks no-op silently. The static copy made
-                this look broken; the empty-state copy explains what's
-                missing and how to fix it. Mirrored across Inspect and
-                Picker because the failure surface is identical.
-            */}
-            {(inspectMode || (boardMode && boardTool === 'inspect'))
-              && openHintBox
-              && !activeInspectTarget
-              && !activeCommentTarget ? (
-              <div
-                className={`inspect-empty-hint-container${
-                  boardMode && !commentSidePanelCollapsed ? ' comment-side-panel-open' : ''
-                }`}
-                data-testid="inspect-empty-hint-container"
-              >
-                {liveCommentTargets.size === 0 ? (
-                  <div
-                    className="inspect-empty-hint"
-                    data-testid="inspect-empty-hint-no-targets"
-                  >
-                    This artifact has no <code>data-od-id</code>{' '}
-                    annotations yet — ask the agent to add them to the
-                    sections you want to{' '}
-                    {inspectMode ? 'inspect' : 'comment on'}.
-                  </div>
-                ) : (
-                  <div
-                    className="inspect-empty-hint"
-                    data-testid="inspect-empty-hint"
-                  >
-                    Click any element with <code>data-od-id</code> to{' '}
-                    {inspectMode ? 'tune its style' : 'leave a comment'}.
-                  </div>
-                )}
-                <button
-                  type="button"
-                  title="Close Inspect Hint"
-                  aria-label="Close Inspect Hint"
-                  onClick={() => setOpenHintBox(false)}
-                  className="orbit-artifact-ghost"
-                >
-                  <Icon className="" name="close" size={12} />
-                </button>
-              </div>
-            ) : null}
+            {commentSidePanel}
           </div>
         ) : (
           <pre className="viewer-source">{source}</pre>

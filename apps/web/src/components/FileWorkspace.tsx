@@ -1386,7 +1386,7 @@ function DesignSystemProjectPanel({
             ) : (
               <div className="ds-project-preview-placeholder">
                 <Icon name="sparkles" size={16} />
-                <span>Generating preview...</span>
+                <span>Generating preview…</span>
               </div>
             )}
             {feedbackSection === section.title ? (
@@ -1404,7 +1404,7 @@ function DesignSystemProjectPanel({
                   id={`ds-feedback-${slugForTestId(section.title)}`}
                   value={feedbackText}
                   rows={3}
-                  placeholder="e.g. make the color tokens closer to our product, tighten spacing, regenerate the preview..."
+                  placeholder="e.g. make the color tokens closer to our product, tighten spacing, regenerate the preview…"
                   onChange={(event) => setFeedbackText(event.target.value)}
                 />
                 <div>
@@ -1441,7 +1441,7 @@ function DesignSystemProjectPanel({
           <span className="ds-project-generation-mark">
             <Icon name="palette" size={24} />
           </span>
-          <h1>Creating your design system...</h1>
+          <h1>Creating your design system…</h1>
           <p>Keep this tab open. You can come back in a few minutes.</p>
           <div
             className="ds-project-generation-progress"

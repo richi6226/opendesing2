@@ -221,6 +221,8 @@ const MARKDOWN_CODE_BLOCK_ATTR = 'data-markdown-code-block';
 const MARKDOWN_COPY_BLOCK_ATTR = 'data-copy-code-block';
 const MARKDOWN_COPY_BUTTON_CLASS = 'markdown-code-copy';
 const MARKDOWN_COPY_TOAST_CLASS = 'markdown-code-toast';
+const SRC_DOC_PREVIEW_FALLBACK_LOG = 'open-design preview fallback: srcdoc iframe failed; loading raw URL instead';
+const SRC_DOC_PREVIEW_WRAP_FAILURE_PLACEHOLDER = '<!doctype html><html><body></body></html>';
 
 const DEPLOY_PROVIDER_OPTIONS: DeployProviderOption[] = [
   {
@@ -3482,6 +3484,7 @@ function HtmlViewer({
   const [mode, setMode] = useState<'preview' | 'source'>('preview');
   const [source, setSource] = useState<string | null>(liveHtml ?? null);
   const [inlinedSource, setInlinedSource] = useState<string | null>(null);
+  const [srcDocWrapFailure, setSrcDocWrapFailure] = useState<string | null>(null);
   const [zoom, setZoom] = useState(100);
   const [previewViewport, setPreviewViewport] = useState<PreviewViewportId>('desktop');
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
@@ -3539,6 +3542,7 @@ function HtmlViewer({
   const urlPreviewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const srcDocPreviewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const activatedSrcDocTransportHtmlRef = useRef<string | null>(null);
+  const pendingDeckBridgeActionRef = useRef<'next' | 'prev' | 'first' | 'last' | null>(null);
   const isActivePreviewIframeSource = useCallback((source: MessageEventSource | null) => {
     return !!source && source === iframeRef.current?.contentWindow;
   }, []);
@@ -3898,6 +3902,8 @@ function HtmlViewer({
     return /class\s*=\s*['"][^'"]*\bslide\b/i.test(source);
   }, [source]);
   const effectiveDeck = isDeck || looksLikeDeck;
+  const [deckBridgeRequested, setDeckBridgeRequested] = useState(false);
+  const [srcDocPreviewFailed, setSrcDocPreviewFailed] = useState(false);
   const livePreviewSource = inlinedSource ?? source;
   // Freeze the iframe input on the snapshot taken at Edit-mode entry. Any
   // source rewrite during edit (1.5s debounced set-style patches) stays
@@ -3931,6 +3937,7 @@ function HtmlViewer({
   const useUrlLoadPreview = shouldUrlLoadHtmlPreview({
     mode,
     isDeck: effectiveDeck,
+    deckBridge: deckBridgeRequested,
     commentMode: boardMode || drawClickSelectionMode,
     editMode: manualEditMode,
     urlModeBridge,
@@ -3938,7 +3945,7 @@ function HtmlViewer({
     paletteActive: palettePopoverOpen || selectedPalette !== null,
     drawMode: drawOverlayOpen,
     forceInline: forceInline || needsSandboxShim,
-  });
+  }) || srcDocPreviewFailed || srcDocWrapFailure === previewSource;
   const basePreviewSrcUrl = useMemo(
     () => `${projectRawUrl(projectId, file.name)}?v=${Math.round(file.mtime)}&r=${reloadKey}`,
     [projectId, file.name, file.mtime, reloadKey],
@@ -3950,9 +3957,26 @@ function HtmlViewer({
   )
     ? previewSrcUrl
     : basePreviewSrcUrl;
+  const fallbackToUrlLoadPreview = useCallback((stage: string, detail?: string) => {
+    console.warn(SRC_DOC_PREVIEW_FALLBACK_LOG, {
+      file: file.name,
+      stage,
+      fallback: 'url-load',
+      src: activePreviewSrcUrl,
+      ...(detail ? { detail } : {}),
+    });
+    pendingDeckBridgeActionRef.current = null;
+    setDeckBridgeRequested(false);
+    setSrcDocPreviewFailed(true);
+  }, [activePreviewSrcUrl, file.name]);
   useEffect(() => {
     setPreviewSrcUrl(basePreviewSrcUrl);
   }, [basePreviewSrcUrl]);
+  useEffect(() => {
+    setDeckBridgeRequested(false);
+    setSrcDocPreviewFailed(false);
+    setSrcDocWrapFailure(null);
+  }, [previewStateKey]);
   useEffect(() => {
     iframeRef.current = useUrlLoadPreview ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
   }, [useUrlLoadPreview]);
@@ -3983,18 +4007,32 @@ function HtmlViewer({
     };
   }, [source, effectiveDeck, projectId, file.name, useUrlLoadPreview]);
 
-  const srcDoc = useMemo(
-    () => (previewSource ? buildSrcdoc(previewSource, {
-      deck: effectiveDeck,
-      baseHref: projectRawUrl(projectId, baseDirFor(file.name)),
-      initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
-      selectionBridge: true,
-      editBridge: manualEditMode,
-      paletteBridge: true,
-      initialPalette: selectedPalette,
-    }) : ''),
-    [previewSource, effectiveDeck, projectId, file.name, previewStateKey, manualEditMode, selectedPalette],
-  );
+  const srcDoc = useMemo(() => {
+    if (!previewSource) return '';
+    if (srcDocWrapFailure === previewSource) return SRC_DOC_PREVIEW_WRAP_FAILURE_PLACEHOLDER;
+    try {
+      return buildSrcdoc(previewSource, {
+        deck: effectiveDeck,
+        baseHref: projectRawUrl(projectId, baseDirFor(file.name)),
+        initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
+        selectionBridge: true,
+        editBridge: manualEditMode,
+        paletteBridge: true,
+        initialPalette: selectedPalette,
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.warn(SRC_DOC_PREVIEW_FALLBACK_LOG, {
+        file: file.name,
+        stage: 'wrap',
+        fallback: 'url-load',
+        src: activePreviewSrcUrl,
+        detail,
+      });
+      setSrcDocWrapFailure(previewSource);
+      return SRC_DOC_PREVIEW_WRAP_FAILURE_PLACEHOLDER;
+    }
+  }, [previewSource, srcDocWrapFailure, effectiveDeck, projectId, file.name, previewStateKey, manualEditMode, selectedPalette, activePreviewSrcUrl]);
   const lazySrcDocTransport = useMemo(() => buildLazySrcdocTransport(), []);
   const [hasLazySrcDocTransport, setHasLazySrcDocTransport] = useState(useUrlLoadPreview);
   const [srcDocTransportResetKey, setSrcDocTransportResetKey] = useState(0);
@@ -4146,6 +4184,21 @@ function HtmlViewer({
       window.removeEventListener('message', onDcViewportMessage);
     };
   }, [isActivePreviewIframeSource, isOurPreviewIframeSource]);
+
+  useEffect(() => {
+    function onMessage(ev: MessageEvent) {
+      if (useUrlLoadPreview) return;
+      if (!isOurPreviewIframeSource(ev.source)) return;
+      if (!isActivePreviewIframeSource(ev.source)) return;
+      const data = ev.data as { type?: string; stage?: string; message?: string } | null;
+      if (!data || data.type !== 'od:preview-error') return;
+      const stage = data.stage || 'srcdoc';
+      if (stage !== 'srcdoc' && !stage.startsWith('srcdoc-transport')) return;
+      fallbackToUrlLoadPreview(stage, data.message);
+    }
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [fallbackToUrlLoadPreview, isActivePreviewIframeSource, isOurPreviewIframeSource, useUrlLoadPreview]);
 
   useEffect(() => {
     if (!effectiveDeck) {
@@ -4804,11 +4857,17 @@ function HtmlViewer({
     return () => window.removeEventListener('message', onMessage);
   }, [inspectMode, isOurPreviewIframeSource]);
 
-  function postSlide(action: 'next' | 'prev' | 'first' | 'last') {
+  const postSlide = useCallback((action: 'next' | 'prev' | 'first' | 'last') => {
+    if (useUrlLoadPreview && effectiveDeck && !deckBridgeRequested) {
+      pendingDeckBridgeActionRef.current = action;
+      if (srcDocPreviewFailed) setSrcDocPreviewFailed(false);
+      setDeckBridgeRequested(true);
+      return;
+    }
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     win.postMessage({ type: 'od:slide', action }, '*');
-  }
+  }, [deckBridgeRequested, effectiveDeck, srcDocPreviewFailed, useUrlLoadPreview]);
 
   function postInspectSet(elementId: string, selector: string, prop: string, value: string) {
     const win = iframeRef.current?.contentWindow;
@@ -4921,7 +4980,7 @@ function HtmlViewer({
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [effectiveDeck, mode]);
+  }, [effectiveDeck, mode, postSlide]);
 
   useEffect(() => {
     if (!presentMenuOpen) return;
@@ -6035,6 +6094,14 @@ function HtmlViewer({
                         syncBridgeModes(frame);
                         if (useUrlLoadPreview) restorePreviewScrollPosition();
                       }}
+                      onError={() => {
+                        if (!useUrlLoadPreview) return;
+                        console.warn('open-design preview error: raw URL iframe failed', {
+                          file: file.name,
+                          stage: 'raw-url',
+                          src: activePreviewSrcUrl,
+                        });
+                      }}
                     />
                     <iframe
                       key={srcDocTransportResetKey}
@@ -6055,6 +6122,7 @@ function HtmlViewer({
                         // ever loses, the load event still tells us the shell
                         // script ran to completion.
                         if (useLazySrcDocTransport) setSrcDocShellReady(true);
+                        if (!useUrlLoadPreview && srcDocPreviewFailed) setSrcDocPreviewFailed(false);
                         activateSrcDocTransport(frame);
                         dcViewportRestoreAtRef.current = Date.now();
                         frame?.contentWindow?.postMessage({
@@ -6063,7 +6131,18 @@ function HtmlViewer({
                         }, '*');
                         replayInspectOverridesToIframe(frame);
                         syncBridgeModes(frame);
+                        if (!useUrlLoadPreview && pendingDeckBridgeActionRef.current) {
+                          frame?.contentWindow?.postMessage({
+                            type: 'od:slide',
+                            action: pendingDeckBridgeActionRef.current,
+                          }, '*');
+                          pendingDeckBridgeActionRef.current = null;
+                        }
                         if (!useUrlLoadPreview) restorePreviewScrollPosition();
+                      }}
+                      onError={() => {
+                        if (useUrlLoadPreview) return;
+                        fallbackToUrlLoadPreview('srcdoc');
                       }}
                     />
                   </div>

@@ -37,6 +37,15 @@ describe('buildSrcdoc', () => {
     expect(srcdoc).toContain('foreignObject');
   });
 
+  it('does not convert generic artifact runtime errors into preview fallback signals', () => {
+    const srcdoc = buildSrcdoc('<script>Promise.reject(new Error("artifact bug"));</script>');
+
+    expect(srcdoc).not.toContain('data-od-preview-error-bridge');
+    expect(srcdoc).not.toContain("window.addEventListener('error'");
+    expect(srcdoc).not.toContain("window.addEventListener('unhandledrejection'");
+    expect(srcdoc).toContain("stage: 'srcdoc-transport-activate'");
+  });
+
   it('only uses directly mutable slide conventions for setActive support', () => {
     const srcdoc = buildSrcdoc(
       '<section class="slide">One</section><section class="slide">Two</section>',

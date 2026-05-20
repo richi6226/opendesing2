@@ -18,6 +18,14 @@ describe('shouldUrlLoadHtmlPreview', () => {
     expect(shouldUrlLoadHtmlPreview({ ...base, isDeck: true })).toBe(false);
   });
 
+  it('URL-loads deck-shaped HTML when no preview bridge is required', () => {
+    expect(shouldUrlLoadHtmlPreview({ ...base, isDeck: true, deckBridge: false })).toBe(true);
+  });
+
+  it('falls back to srcDoc for decks only when the deck bridge is required', () => {
+    expect(shouldUrlLoadHtmlPreview({ ...base, isDeck: true, deckBridge: true })).toBe(false);
+  });
+
   it('falls back to srcDoc when comment mode is active without an artifact-owned bridge', () => {
     expect(shouldUrlLoadHtmlPreview({ ...base, commentMode: true })).toBe(false);
   });

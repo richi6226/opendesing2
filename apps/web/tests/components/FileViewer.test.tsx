@@ -5,10 +5,14 @@ import { join } from 'node:path';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { saveTemplateMock } = vi.hoisted(() => ({
   saveTemplateMock: vi.fn(),
+}));
+
+const { buildSrcdocMock } = vi.hoisted(() => ({
+  buildSrcdocMock: vi.fn(),
 }));
 
 vi.mock('../../src/state/projects', async () => {
@@ -18,6 +22,17 @@ vi.mock('../../src/state/projects', async () => {
   return {
     ...actual,
     saveTemplate: saveTemplateMock,
+  };
+});
+
+vi.mock('../../src/runtime/srcdoc', async () => {
+  const actual = await vi.importActual<typeof import('../../src/runtime/srcdoc')>(
+    '../../src/runtime/srcdoc',
+  );
+  buildSrcdocMock.mockImplementation(actual.buildSrcdoc);
+  return {
+    ...actual,
+    buildSrcdoc: buildSrcdocMock,
   };
 });
 
@@ -43,6 +58,14 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   Reflect.deleteProperty(navigator, 'clipboard');
+});
+
+beforeEach(async () => {
+  const actual = await vi.importActual<typeof import('../../src/runtime/srcdoc')>(
+    '../../src/runtime/srcdoc',
+  );
+  buildSrcdocMock.mockReset();
+  buildSrcdocMock.mockImplementation(actual.buildSrcdoc);
 });
 
 function baseFile(overrides: Partial<ProjectFile>): ProjectFile {
@@ -73,6 +96,16 @@ function srcDocActivationMessages(calls: readonly (readonly unknown[])[]) {
       if (typeof message !== 'object' || message === null) return false;
       const data = message as { type?: unknown; html?: unknown };
       return data.type === 'od:srcdoc-transport-activate' && typeof data.html === 'string';
+    });
+}
+
+function slideMessages(calls: readonly (readonly unknown[])[]) {
+  return calls
+    .map(([message]) => message)
+    .filter((message): message is { type: 'od:slide'; action: string } => {
+      if (typeof message !== 'object' || message === null) return false;
+      const data = message as { type?: unknown; action?: unknown };
+      return data.type === 'od:slide' && typeof data.action === 'string';
     });
 }
 
@@ -553,7 +586,7 @@ describe('FileViewer SVG artifacts', () => {
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-downloads');
   });
 
-  it('keeps decks on the srcDoc path so the deck postMessage bridge can run', () => {
+  it('URL-loads declared decks until the deck bridge is requested', () => {
     const file = baseFile({
       name: 'deck.html',
       path: 'deck.html',
@@ -578,12 +611,13 @@ describe('FileViewer SVG artifacts', () => {
 
     expect(markup).toContain('data-testid="artifact-preview-frame"');
     expect(markup).toContain('data-od-render-mode="srcdoc"');
-    expect(markup).toContain('data-od-render-mode="srcdoc" data-od-active="true"');
-    expect(markup).toContain('data-od-render-mode="url-load" data-od-active="false"');
+    expect(markup).toContain('data-od-render-mode="srcdoc" data-od-active="false"');
+    expect(markup).toContain('data-od-render-mode="url-load" data-od-active="true"');
+    expect(markup).toContain('src="/api/projects/project-1/raw/deck.html?v=1710000000&amp;r=0"');
     expect(markup).toContain('sandbox="allow-scripts allow-downloads"');
   });
 
-  it('falls back to srcDoc when the HTML body looks deck-shaped even without an isDeck hint', () => {
+  it('URL-loads deck-shaped HTML until a preview bridge is needed', () => {
     const file = baseFile({
       name: 'inferred.html',
       path: 'inferred.html',
@@ -606,8 +640,296 @@ describe('FileViewer SVG artifacts', () => {
     );
 
     expect(markup).toContain('data-od-render-mode="srcdoc"');
-    expect(markup).toContain('data-od-render-mode="srcdoc" data-od-active="true"');
-    expect(markup).toContain('data-od-render-mode="url-load" data-od-active="false"');
+    expect(markup).toContain('data-od-render-mode="srcdoc" data-od-active="false"');
+    expect(markup).toContain('data-od-render-mode="url-load" data-od-active="true"');
+    expect(markup).toContain('src="/api/projects/project-1/raw/inferred.html?v=1710000000&amp;r=0"');
+  });
+
+  it('uses srcDoc for deck-shaped HTML when the deck bridge is needed', () => {
+    const file = baseFile({
+      name: 'inferred.html',
+      path: 'inferred.html',
+      mime: 'text/html',
+      kind: 'html',
+      artifactManifest: {
+        version: 1,
+        kind: 'html',
+        title: 'Inferred',
+        entry: 'inferred.html',
+        renderer: 'html',
+        exports: ['html'],
+      },
+    });
+
+    const { container } = render(
+      <FileViewer projectId="project-1" projectKind="prototype" file={file}
+        liveHtml={'<html><body><section class="slide">one</section><section class="slide">two</section></body></html>'}
+      />,
+    );
+
+    expect(screen.getByTestId('artifact-preview-frame').getAttribute('data-od-render-mode')).toBe('url-load');
+
+    fireEvent.click(screen.getByRole('button', { name: /next slide/i }));
+
+    expect(screen.getByTestId('artifact-preview-frame').getAttribute('data-od-render-mode')).toBe('srcdoc');
+    expect(container.querySelector('iframe[data-od-render-mode="srcdoc"]')?.getAttribute('data-od-active')).toBe('true');
+    expect(container.querySelector('iframe[data-od-render-mode="url-load"]')?.getAttribute('data-od-active')).toBe('false');
+  });
+
+  it('falls back to URL-load when the active srcDoc preview iframe reports a transport failure', async () => {
+    const file = baseFile({
+      name: 'deck.html',
+      path: 'deck.html',
+      mime: 'text/html',
+      kind: 'html',
+      artifactManifest: {
+        version: 1,
+        kind: 'html',
+        title: 'Deck',
+        entry: 'deck.html',
+        renderer: 'html',
+        exports: ['html'],
+      },
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    render(
+      <FileViewer projectId="project-1" projectKind="prototype" file={file}
+        isDeck
+        liveHtml={'<html><body><section class="slide">one</section><section class="slide">two</section></body></html>'}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /next slide/i }));
+
+    const activeFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    expect(activeFrame.getAttribute('data-od-render-mode')).toBe('srcdoc');
+
+    window.dispatchEvent(new MessageEvent('message', {
+      source: activeFrame.contentWindow,
+      data: {
+        type: 'od:preview-error',
+        stage: 'srcdoc-transport-activate',
+        message: 'document.write failed',
+      },
+    }));
+
+    await waitFor(() => {
+      const fallbackFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(fallbackFrame.getAttribute('data-od-render-mode')).toBe('url-load');
+      expect(fallbackFrame.getAttribute('src')).toBe('/api/projects/project-1/raw/deck.html?v=1710000000&r=0');
+    });
+    expect(warnSpy).toHaveBeenCalledWith(
+      'open-design preview fallback: srcdoc iframe failed; loading raw URL instead',
+      expect.objectContaining({
+        file: 'deck.html',
+        stage: 'srcdoc-transport-activate',
+        fallback: 'url-load',
+        detail: 'document.write failed',
+      }),
+    );
+  });
+
+  it('keeps deck keyboard navigation bound after URL-load switches into srcDoc', async () => {
+    const file = baseFile({
+      name: 'deck.html',
+      path: 'deck.html',
+      mime: 'text/html',
+      kind: 'html',
+      artifactManifest: {
+        version: 1,
+        kind: 'html',
+        title: 'Deck',
+        entry: 'deck.html',
+        renderer: 'html',
+        exports: ['html'],
+      },
+    });
+
+    const { container } = render(
+      <FileViewer projectId="project-1" projectKind="prototype" file={file}
+        isDeck
+        liveHtml={'<html><body><section class="slide">one</section><section class="slide">two</section></body></html>'}
+      />,
+    );
+
+    const srcDocFrame = container.querySelector('iframe[data-od-render-mode="srcdoc"]') as HTMLIFrameElement;
+    const postMessageSpy = vi.spyOn(srcDocFrame.contentWindow!, 'postMessage');
+
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+
+    await waitFor(() => {
+      const activeFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(activeFrame.getAttribute('data-od-render-mode')).toBe('srcdoc');
+    });
+    window.dispatchEvent(new MessageEvent('message', {
+      source: srcDocFrame.contentWindow,
+      data: { type: 'od:srcdoc-transport-ready' },
+    }));
+    fireEvent.load(srcDocFrame);
+
+    await waitFor(() => {
+      expect(slideMessages(postMessageSpy.mock.calls).at(-1)?.action).toBe('next');
+    });
+
+    postMessageSpy.mockClear();
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+
+    await waitFor(() => {
+      expect(slideMessages(postMessageSpy.mock.calls).at(-1)?.action).toBe('next');
+    });
+  });
+
+  it('lets deck controls request srcDoc again after a srcDoc fallback', async () => {
+    const file = baseFile({
+      name: 'deck.html',
+      path: 'deck.html',
+      mime: 'text/html',
+      kind: 'html',
+      artifactManifest: {
+        version: 1,
+        kind: 'html',
+        title: 'Deck',
+        entry: 'deck.html',
+        renderer: 'html',
+        exports: ['html'],
+      },
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const { container } = render(
+      <FileViewer projectId="project-1" projectKind="prototype" file={file}
+        isDeck
+        liveHtml={'<html><body><section class="slide">one</section><section class="slide">two</section></body></html>'}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /next slide/i }));
+
+    let activeFrame = await screen.findByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    await waitFor(() => {
+      activeFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(activeFrame.getAttribute('data-od-render-mode')).toBe('srcdoc');
+    });
+
+    window.dispatchEvent(new MessageEvent('message', {
+      source: activeFrame.contentWindow,
+      data: {
+        type: 'od:preview-error',
+        stage: 'srcdoc-transport-activate',
+        message: 'document.write failed',
+      },
+    }));
+
+    await waitFor(() => {
+      const fallbackFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(fallbackFrame.getAttribute('data-od-render-mode')).toBe('url-load');
+    });
+
+    const urlFrame = container.querySelector('iframe[data-od-render-mode="url-load"]') as HTMLIFrameElement;
+    const urlPostMessageSpy = vi.spyOn(urlFrame.contentWindow!, 'postMessage');
+
+    fireEvent.click(screen.getByRole('button', { name: /next slide/i }));
+
+    await waitFor(() => {
+      const retriedFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(retriedFrame.getAttribute('data-od-render-mode')).toBe('srcdoc');
+    });
+    expect(slideMessages(urlPostMessageSpy.mock.calls)).toEqual([]);
+  });
+
+  it('ignores generic artifact runtime errors from the srcDoc iframe', async () => {
+    const file = baseFile({
+      name: 'deck.html',
+      path: 'deck.html',
+      mime: 'text/html',
+      kind: 'html',
+      artifactManifest: {
+        version: 1,
+        kind: 'html',
+        title: 'Deck',
+        entry: 'deck.html',
+        renderer: 'html',
+        exports: ['html'],
+      },
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    render(
+      <FileViewer projectId="project-1" projectKind="prototype" file={file}
+        isDeck
+        liveHtml={'<html><body><section class="slide">one</section><script>Promise.reject(new Error("artifact bug"));</script></body></html>'}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /next slide/i }));
+
+    let activeFrame = await screen.findByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    await waitFor(() => {
+      activeFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(activeFrame.getAttribute('data-od-render-mode')).toBe('srcdoc');
+    });
+
+    window.dispatchEvent(new MessageEvent('message', {
+      source: activeFrame.contentWindow,
+      data: {
+        type: 'od:preview-error',
+        stage: 'bridge-runtime',
+        message: 'artifact bug',
+      },
+    }));
+
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    expect((screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement).getAttribute('data-od-render-mode')).toBe('srcdoc');
+    expect(warnSpy).not.toHaveBeenCalledWith(
+      'open-design preview fallback: srcdoc iframe failed; loading raw URL instead',
+      expect.anything(),
+    );
+  });
+
+  it('falls back to URL-load when buildSrcdoc throws while wrapping a preview', async () => {
+    const file = baseFile({
+      name: 'deck.html',
+      path: 'deck.html',
+      mime: 'text/html',
+      kind: 'html',
+      artifactManifest: {
+        version: 1,
+        kind: 'html',
+        title: 'Deck',
+        entry: 'deck.html',
+        renderer: 'html',
+        exports: ['html'],
+      },
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    buildSrcdocMock.mockImplementation(() => {
+      throw new Error('wrap exploded');
+    });
+
+    render(
+      <FileViewer projectId="project-1" projectKind="prototype" file={file}
+        isDeck
+        liveHtml={'<html><body><section class="slide">one</section><section class="slide">two</section></body></html>'}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /next slide/i }));
+
+    await waitFor(() => {
+      const fallbackFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(fallbackFrame.getAttribute('data-od-render-mode')).toBe('url-load');
+      expect(fallbackFrame.getAttribute('src')).toBe('/api/projects/project-1/raw/deck.html?v=1710000000&r=0');
+    });
+    expect(warnSpy).toHaveBeenCalledWith(
+      'open-design preview fallback: srcdoc iframe failed; loading raw URL instead',
+      expect.objectContaining({
+        file: 'deck.html',
+        stage: 'wrap',
+        fallback: 'url-load',
+        detail: 'wrap exploded',
+      }),
+    );
   });
 
   it('hides preview-only toolbar controls when switching an HTML deck to source view', async () => {

@@ -932,6 +932,7 @@ function PluginActionPanel({
     action: PluginFolderAgentAction,
   ) => Promise<void> | void;
 }) {
+  const t = useT();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [noticeByFolder, setNoticeByFolder] = useState<Record<string, string>>(
     {},
@@ -953,7 +954,7 @@ function PluginActionPanel({
       await onRequestPluginFolderAgentAction(folder.path, action);
       setNoticeByFolder((prev) => ({
         ...prev,
-        [folder.path]: "Sent to the agent. The CLI run will continue in chat.",
+        [folder.path]: t("assistant.pluginAction.sent"),
       }));
     } finally {
       setBusyKey(null);
@@ -961,15 +962,15 @@ function PluginActionPanel({
   }
 
   return (
-    <div className="plugin-action-panel" aria-label="Plugin next actions">
+    <div className="plugin-action-panel" aria-label={t("assistant.pluginAction.aria")}>
       <div className="plugin-action-panel__head">
         <span className="plugin-action-panel__icon" aria-hidden>
           <Icon name="sparkles" size={15} />
         </span>
         <div>
-          <div className="plugin-action-panel__title">Plugin ready</div>
+          <div className="plugin-action-panel__title">{t("assistant.pluginAction.title")}</div>
           <div className="plugin-action-panel__subtitle">
-            Send the next step to the agent so it can run the od CLI.
+            {t("assistant.pluginAction.subtitle")}
           </div>
         </div>
       </div>
@@ -986,7 +987,7 @@ function PluginActionPanel({
               </span>
               <div className="plugin-action-card__copy">
                 <code className="plugin-action-card__path">{folder.path}</code>
-                <span>{folder.fileCount} files ready for My plugins</span>
+                <span>{t("assistant.pluginAction.filesReady", { count: folder.fileCount })}</span>
               </div>
             </div>
             <div className="plugin-action-card__actions">
@@ -1002,7 +1003,9 @@ function PluginActionPanel({
                   size={13}
                 />
                 <span>
-                  {busyKey === `install:${folder.path}` ? "Sending..." : "Add to My plugins"}
+                  {busyKey === `install:${folder.path}`
+                    ? t("assistant.pluginAction.sending")
+                    : t("assistant.pluginAction.addToMyPlugins")}
                 </span>
               </button>
               <button
@@ -1017,7 +1020,9 @@ function PluginActionPanel({
                   size={13}
                 />
                 <span>
-                  {busyKey === `publish:${folder.path}` ? "Sending..." : "Publish repo"}
+                  {busyKey === `publish:${folder.path}`
+                    ? t("assistant.pluginAction.sending")
+                    : t("assistant.pluginAction.publishRepo")}
                 </span>
               </button>
               <button
@@ -1033,8 +1038,8 @@ function PluginActionPanel({
                 />
                 <span>
                   {busyKey === `contribute:${folder.path}`
-                    ? "Sending..."
-                    : "Open Design PR"}
+                    ? t("assistant.pluginAction.sending")
+                    : t("assistant.pluginAction.openDesignPr")}
                 </span>
               </button>
               {onRequestOpenFile ? (
@@ -1045,7 +1050,7 @@ function PluginActionPanel({
                   onClick={() => onRequestOpenFile(folder.manifestPath)}
                 >
                   <Icon name="file-code" size={13} />
-                  <span>Open manifest</span>
+                  <span>{t("assistant.pluginAction.openManifest")}</span>
                 </button>
               ) : null}
             </div>

@@ -31,12 +31,16 @@ import {
 import {
   applyPlugin,
   listPlugins,
-  renderPluginBriefTemplate,
   resolvePluginQueryFallback,
 } from '../state/projects';
 import { fetchMcpServers } from '../state/mcp';
 import { useI18n } from '../i18n';
 import { fetchElevenLabsVoiceOptions } from '../providers/elevenlabs-voices';
+import {
+  localizePluginBriefTemplate,
+  rawPluginValueFromLocalizedDisplay,
+  renderLocalizedPluginBriefTemplate,
+} from '../i18n/plugin-content';
 import type { Project, ProjectMetadata, PromptTemplateSummary, SkillSummary } from '../types';
 import { inlineMentionToken } from '../utils/inlineMentions';
 import { HomeHero } from './HomeHero';
@@ -302,7 +306,12 @@ export function HomeView({
         elevenLabsVoicesLoading,
       },
     );
-    const nextRendered = renderPluginBriefTemplate(composer.queryTemplate, composer.inputs);
+    const nextRendered = renderLocalizedPluginBriefTemplate(
+      locale,
+      composer.queryTemplate,
+      composer.inputs,
+      composer.fields,
+    );
     if (prompt === active.lastRenderedPrompt || prompt.trim().length === 0) {
       setPrompt(nextRendered);
     }
@@ -384,7 +393,7 @@ export function HomeView({
     if (!active) return null;
     if (active.chipId) {
       const chip = findChip(active.chipId);
-      if (chip) return homeHeroChipLabelForId(chip.id, t);
+      if (chip) return t(chip.labelKey);
     }
     return active.record.title;
   }, [active, t]);
@@ -430,7 +439,7 @@ export function HomeView({
       nextPrompt !== undefined && nextPrompt !== null
         ? nextPrompt
         : queryTemplate
-          ? renderPluginBriefTemplate(queryTemplate, optimisticInputs)
+          ? renderLocalizedPluginBriefTemplate(locale, queryTemplate, optimisticInputs, inputFields)
           : null;
     if (options?.chipId) setPendingChipId(options.chipId);
     setError(null);
@@ -475,7 +484,7 @@ export function HomeView({
       // still matches the visible active state — concurrent clicks
       // would otherwise stomp a successful later apply.
       setActive((prev) => (prev?.record.id === record.id ? { ...prev, inputsValid: false } : prev));
-      setError(`Failed to apply ${record.title}. Make sure the daemon is reachable.`);
+      setError(t('home.error.applyFailed', { title: record.title }));
       return;
     }
     const reconciledInputs: Record<string, unknown> = { ...optimisticInputs };
@@ -484,17 +493,15 @@ export function HomeView({
         reconciledInputs[field.name] = field.default;
       }
     }
+    const reconciledFields = options?.preserveInputFields ? inputFields : result.inputs ?? inputFields;
     setActive((prev) =>
       prev && prev.record.id === record.id
         ? {
             ...prev,
             result,
             inputs: reconciledInputs,
-            inputFields: options?.preserveInputFields ? inputFields : result.inputs ?? inputFields,
-            inputsValid: pluginInputsAreValid(
-              options?.preserveInputFields ? inputFields : result.inputs ?? inputFields,
-              reconciledInputs,
-            ),
+            inputFields: reconciledFields,
+            inputsValid: pluginInputsAreValid(reconciledFields, reconciledInputs),
           }
         : prev,
     );
@@ -511,7 +518,12 @@ export function HomeView({
           ? options.queryTemplate
           : result.query || resolvePluginQueryFallback(record.manifest?.od?.useCase?.query, locale);
       if (reconciledQuery) {
-        const reconciledPrompt = renderPluginBriefTemplate(reconciledQuery, reconciledInputs);
+        const reconciledPrompt = renderLocalizedPluginBriefTemplate(
+          locale,
+          reconciledQuery,
+          reconciledInputs,
+          reconciledFields,
+        );
         if (reconciledPrompt !== optimisticPrompt) {
           setPrompt((current) => (current === optimisticPrompt ? reconciledPrompt : current));
           setActive((prev) =>
@@ -631,7 +643,12 @@ export function HomeView({
         : resolvePluginQueryFallback(record.manifest?.od?.useCase?.query, locale);
     if (!query) return null;
     const fields = options?.inputFields ?? record.manifest?.od?.inputs ?? [];
-    return renderPluginBriefTemplate(query, hydratePluginInputs(fields, options?.inputs));
+    return renderLocalizedPluginBriefTemplate(
+      locale,
+      query,
+      hydratePluginInputs(fields, options?.inputs),
+      fields,
+    );
   }
 
   function renderPluginContextPrompt(
@@ -640,9 +657,11 @@ export function HomeView({
   ): string | null {
     const query = resolvePluginQueryFallback(record.manifest?.od?.useCase?.query, locale);
     if (!query) return null;
-    return renderPluginBriefTemplate(
+    return renderLocalizedPluginBriefTemplate(
+      locale,
       query,
       hydratePluginInputs(record.manifest?.od?.inputs ?? [], inputs),
+      record.manifest?.od?.inputs ?? [],
     );
   }
 
@@ -652,7 +671,7 @@ export function HomeView({
     setPendingPluginUseHandoff(null);
     if (!record) {
       setError(
-        `Plugin "${pendingPluginUseHandoff.pluginId}" is not installed. Refresh Plugins and try again.`,
+        t('home.error.pluginNotInstalled', { id: pendingPluginUseHandoff.pluginId }),
       );
       return;
     }
@@ -689,6 +708,7 @@ export function HomeView({
       active.queryTemplate,
       nextPrompt,
       active.inputFields,
+      locale,
     );
     if (!extracted) return;
     const nextInputs = { ...active.inputs, ...extracted };
@@ -742,7 +762,7 @@ export function HomeView({
     const inputsValid = pluginInputsAreValid(inputFields, normalized);
     const nextRendered =
       queryTemplate !== null
-        ? renderPluginBriefTemplate(queryTemplate, normalized)
+        ? renderLocalizedPluginBriefTemplate(locale, queryTemplate, normalized, inputFields)
         : active.lastRenderedPrompt;
     if (
       queryTemplate !== null &&
@@ -871,7 +891,7 @@ export function HomeView({
         const record = plugins.find((p) => p.id === targetId);
         if (!record) {
           setError(
-            `Bundled scenario "${targetId}" is not installed. Reinstall the daemon to restore the default plugin set.`,
+            t('home.error.bundledScenarioMissing', { id: targetId }),
           );
           return;
         }
@@ -924,7 +944,7 @@ export function HomeView({
       }
       case 'import-folder': {
         if (!onImportFolder) {
-          setError('Folder import is not available in this shell.');
+          setError(t('home.error.folderImportUnavailable'));
           return;
         }
         void onImportFolder();
@@ -932,7 +952,7 @@ export function HomeView({
       }
       case 'open-template-picker': {
         if (!onOpenNewProject) {
-          setError('Template picker is not available in this shell.');
+          setError(t('home.error.templatePickerUnavailable'));
           return;
         }
         onOpenNewProject('template');
@@ -955,13 +975,13 @@ export function HomeView({
     });
     let submittedActive = active;
     if (submittedActive && !submittedActive.inputsValid) {
-      setError('Fill the required plugin parameters before running.');
+      setError(t('home.error.fillRequiredParams'));
       return;
     }
     if (submittedActive && !submittedActive.result) {
       const result = await resolveActivePlugin(submittedActive.record, submittedActive.inputs);
       if (!result) {
-        setError(`Failed to apply ${submittedActive.record.title}. Check the plugin parameters and try again.`);
+        setError(t('home.error.applyFailedWithParams', { title: submittedActive.record.title }));
         return;
       }
       submittedActive = { ...submittedActive, result };
@@ -1203,23 +1223,6 @@ function projectKindForSkill(skill: SkillSummary | null): ProjectKind | null {
   return 'other';
 }
 
-function homeHeroChipLabelForId(chipId: string, t: ReturnType<typeof useI18n>['t']): string {
-  switch (chipId) {
-    case 'prototype': return t('homeHero.chip.prototype');
-    case 'live-artifact': return t('homeHero.chip.liveArtifact');
-    case 'deck': return t('homeHero.chip.deck');
-    case 'image': return t('homeHero.chip.image');
-    case 'video': return t('homeHero.chip.video');
-    case 'hyperframes': return t('homeHero.chip.hyperframes');
-    case 'audio': return t('homeHero.chip.audio');
-    case 'create-plugin': return t('homeHero.chip.createPlugin');
-    case 'figma': return t('homeHero.chip.figma');
-    case 'folder': return t('homeHero.chip.folder');
-    case 'template': return t('homeHero.chip.template');
-    default: return chipId;
-  }
-}
-
 function hydratePluginInputs(
   fields: InputFieldSpec[],
   provided: Record<string, unknown> | undefined,
@@ -1250,24 +1253,26 @@ function extractPluginInputsFromPrompt(
   template: string,
   prompt: string,
   fields: InputFieldSpec[],
+  locale: ReturnType<typeof useI18n>['locale'],
 ): Record<string, unknown> | null {
+  const localizedTemplate = localizePluginBriefTemplate(locale, template) ?? template;
   TEMPLATE_INPUT_PATTERN.lastIndex = 0;
   const fieldByName = new Map(fields.map((field) => [field.name, field]));
   const keys: string[] = [];
   let pattern = '^';
   let lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = TEMPLATE_INPUT_PATTERN.exec(template)) !== null) {
+  while ((match = TEMPLATE_INPUT_PATTERN.exec(localizedTemplate)) !== null) {
     const placeholder = match[0];
     const key = match[1];
     if (!key) continue;
-    pattern += escapeRegExp(template.slice(lastIndex, match.index));
+    pattern += escapeRegExp(localizedTemplate.slice(lastIndex, match.index));
     pattern += '([\\s\\S]*?)';
     keys.push(key);
     lastIndex = match.index + placeholder.length;
   }
   if (keys.length === 0) return null;
-  pattern += escapeRegExp(template.slice(lastIndex));
+  pattern += escapeRegExp(localizedTemplate.slice(lastIndex));
   const renderedMatch = new RegExp(pattern + '$').exec(prompt);
   if (!renderedMatch) return null;
   const next: Record<string, unknown> = {};
@@ -1275,28 +1280,47 @@ function extractPluginInputsFromPrompt(
     const field = fieldByName.get(key);
     if (!field) return;
     const raw = renderedMatch[index + 1] ?? '';
-    next[key] = coercePromptInputValue(raw, field);
+    next[key] = coercePromptInputValue(raw, field, locale);
   });
   return next;
 }
 
-function coercePromptInputValue(raw: string, field: InputFieldSpec): unknown {
+function coercePromptInputValue(
+  raw: string,
+  field: InputFieldSpec,
+  locale: ReturnType<typeof useI18n>['locale'],
+): unknown {
   const rawType = (field as { type?: unknown }).type;
   const type = typeof rawType === 'string' ? rawType : 'string';
   const trimmed = raw.trim();
   if (type === 'number') {
     if (trimmed.length === 0) return undefined;
-    const parsed = Number(trimmed);
+    const parsed = parsePromptNumberInput(trimmed, locale);
     return Number.isFinite(parsed) ? parsed : raw;
   }
   if (type === 'boolean') {
     if (trimmed.toLowerCase() === 'true') return true;
     if (trimmed.toLowerCase() === 'false') return false;
   }
-  if (type === 'select' && Array.isArray(field.options) && field.options.includes(trimmed)) {
-    return trimmed;
+  if (type === 'select' && Array.isArray(field.options)) {
+    if (field.options.includes(trimmed)) return trimmed;
+    return rawPluginValueFromLocalizedDisplay(locale, field, trimmed) ?? raw;
   }
   return raw;
+}
+
+function parsePromptNumberInput(
+  value: string,
+  locale: ReturnType<typeof useI18n>['locale'],
+): number {
+  const parsed = Number(value);
+  if (Number.isFinite(parsed)) return parsed;
+  if (locale !== 'zh-CN') return Number.NaN;
+  const normalized = value.replace(/,/g, '');
+  const localizedMatch = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:秒|秒钟|分钟|分|小时|时|页|张|个|轮|次)?$/.exec(normalized);
+  if (!localizedMatch?.[1]) return Number.NaN;
+  const localizedParsed = Number(localizedMatch[1]);
+  return Number.isFinite(localizedParsed) ? localizedParsed : Number.NaN;
 }
 
 function escapeRegExp(value: string): string {

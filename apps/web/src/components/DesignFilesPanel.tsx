@@ -105,6 +105,7 @@ export function DesignFilesPanel({
   const [sortKey, setSortKey] = useState<SortKey>('mtime');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const lastKeyPress = useRef<Map<string, number>>(new Map());
+  const anchorRef = useRef<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [installingFolder, setInstallingFolder] = useState<string | null>(null);
   const [sharingFolder, setSharingFolder] = useState<string | null>(null);
@@ -193,6 +194,33 @@ export function DesignFilesPanel({
     }
     return groups;
   }, [dayBoundary, pageFiles]);
+
+  // Derives the order in which file rows are actually rendered in the DOM so
+  // that shift-click range selection operates on visible row positions rather
+  // than the underlying sort order (which differs from the DOM order when
+  // groupMode === 'kind' reorders rows by kindSortPriority).
+  const visiblePageOrder = useMemo((): ProjectFile[] => {
+    if (groupMode === 'kind') {
+      const grouped = new Map<ProjectFileKind, ProjectFile[]>();
+      for (const f of pageFiles) {
+        const bucket = grouped.get(f.kind) ?? [];
+        bucket.push(f);
+        grouped.set(f.kind, bucket);
+      }
+      return [...grouped.entries()]
+        .sort(([a], [b]) => kindSortPriority(a) - kindSortPriority(b))
+        .flatMap(([, kindFiles]) => kindFiles);
+    }
+    if (groupMode === 'modified') {
+      // Only include files from sections that are currently expanded; collapsed
+      // sections are hidden from the DOM so their files must not participate in
+      // shift-click range selection (which uses visible row positions).
+      return MODIFIED_SECTION_ORDER
+        .filter((section) => !collapsedModifiedSections.has(section))
+        .flatMap((section) => modifiedGroups[section]);
+    }
+    return pageFiles;
+  }, [groupMode, pageFiles, modifiedGroups, collapsedModifiedSections]);
   const visibleModifiedSections = MODIFIED_SECTION_ORDER.filter(
     (section) => modifiedGroups[section].length > 0,
   );
@@ -340,16 +368,62 @@ export function DesignFilesPanel({
     };
   }
 
-  function toggleSelect(name: string) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(name)) {
-        next.delete(name);
-      } else {
-        next.add(name);
+  // handleRowCheck processes checkbox clicks with modifier-key semantics:
+  //   plain click  — select only this item, set anchor
+  //   Cmd/Ctrl     — toggle this item, anchor stays
+  //   Shift        — inclusive range from anchor to this row (page-scoped)
+  //
+  // Range selection is intentionally page-scoped: the anchor must be on the
+  // current page. If the anchor is not visible on this page (e.g. the user
+  // paginated away after setting it) we fall back to a plain-click selection
+  // rather than silently selecting invisible rows on other pages.
+  function handleRowCheck(name: string, e: React.MouseEvent | React.KeyboardEvent) {
+    const multi = 'metaKey' in e ? (e.metaKey || e.ctrlKey) : false;
+    const range = 'shiftKey' in e && e.shiftKey;
+
+    if (range) {
+      // Shift-click / Shift+Space: select inclusive range from anchor to this row.
+      // If no anchor is set yet, behave as a plain click and set anchor.
+      const anchor = anchorRef.current;
+      if (anchor === null) {
+        anchorRef.current = name;
+        setSelected(new Set([name]));
+        return;
       }
-      return next;
-    });
+      // Use visiblePageOrder so the range matches the rows the user actually
+      // sees on screen. pageFiles is sorted by the active sort key, but
+      // groupMode === 'kind' reorders rows visually by kindSortPriority, so
+      // indexing into pageFiles would produce wrong (and potentially larger)
+      // ranges. If the anchor is on a different page, fall back to plain-click.
+      const anchorIdx = visiblePageOrder.findIndex((f) => f.name === anchor);
+      const clickIdx = visiblePageOrder.findIndex((f) => f.name === name);
+      if (anchorIdx === -1 || clickIdx === -1) {
+        // Anchor not on this page — reset anchor to clicked item.
+        anchorRef.current = name;
+        setSelected(new Set([name]));
+        return;
+      }
+      const lo = Math.min(anchorIdx, clickIdx);
+      const hi = Math.max(anchorIdx, clickIdx);
+      setSelected(new Set(visiblePageOrder.slice(lo, hi + 1).map((f) => f.name)));
+      // Anchor stays at the original plain-click position; do not move it.
+      return;
+    }
+
+    if (multi) {
+      // Cmd/Ctrl-click: toggle only this item. Anchor stays where it was.
+      setSelected((prev) => {
+        const next = new Set(prev);
+        if (next.has(name)) next.delete(name);
+        else next.add(name);
+        return next;
+      });
+      return;
+    }
+
+    // Plain click: select only this item and reset anchor.
+    anchorRef.current = name;
+    setSelected(new Set([name]));
   }
 
   function toggleSelectPage() {
@@ -369,6 +443,7 @@ export function DesignFilesPanel({
   }
 
   function clearSelection() {
+    anchorRef.current = null;
     setSelected(new Set());
   }
 
@@ -465,6 +540,7 @@ export function DesignFilesPanel({
         key={f.name}
         data-testid={`design-file-row-${f.name}`}
         className={`df-file-row ${active ? 'active' : ''} ${selected.has(f.name) ? 'selected' : ''}`}
+        aria-selected={selected.has(f.name)}
         onMouseEnter={() => setHover(f.name)}
         onMouseLeave={() => setHover((c) => (c === f.name ? null : c))}
       >
@@ -473,7 +549,7 @@ export function DesignFilesPanel({
             className="df-row-check"
             onClick={(e) => {
               e.stopPropagation();
-              toggleSelect(f.name);
+              handleRowCheck(f.name, e);
             }}
             role="checkbox"
             aria-checked={selected.has(f.name)}
@@ -482,7 +558,19 @@ export function DesignFilesPanel({
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 e.stopPropagation();
-                toggleSelect(f.name);
+                if (e.shiftKey) {
+                  // Shift+Space: range-select from anchor to this row.
+                  handleRowCheck(f.name, e);
+                } else {
+                  // Plain Space/Enter: additive toggle (keyboard multi-select is additive by convention).
+                  anchorRef.current = f.name;
+                  setSelected((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(f.name)) next.delete(f.name);
+                    else next.add(f.name);
+                    return next;
+                  });
+                }
               }
             }}
           >
@@ -1072,7 +1160,7 @@ export function DesignFilesPanel({
                       </div>
                     </div>
                   ) : null}
-                  <table className="df-table">
+                  <table className="df-table" aria-multiselectable="true">
                     <thead>
                       <tr>
                         <th className="df-th-check">

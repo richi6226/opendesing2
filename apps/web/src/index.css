@@ -24347,6 +24347,9 @@ body.desktop-pet-shell .pet-task-item {
   min-height: 56px;
   resize: vertical;
 }
+.plugin-inputs-form__input[type='number'] {
+  max-width: 120px;
+}
 
 /* ============================================================
    Note: the entry-view home redesign (left rail, centered hero,

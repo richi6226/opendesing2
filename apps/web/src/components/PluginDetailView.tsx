@@ -9,7 +9,11 @@
 
 import { useEffect, useState } from 'react';
 import type { ApplyResult, InstalledPluginRecord } from '@open-design/contracts';
-import { applyPlugin } from '../state/projects';
+import {
+  applyPlugin,
+  grantPluginCapabilities,
+  type PluginCapabilityTrustAction,
+} from '../state/projects';
 import { navigate } from '../router';
 import { useI18n } from '../i18n';
 
@@ -17,15 +21,28 @@ interface Props {
   pluginId: string;
 }
 
+type ConnectorRef = { id?: string; tools?: string[] };
+
 export function PluginDetailView(props: Props) {
   const { locale } = useI18n();
   const [plugin, setPlugin] = useState<InstalledPluginRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [applied, setApplied] = useState<ApplyResult | null>(null);
+  const [selectedCapabilities, setSelectedCapabilities] = useState<string[]>([]);
+  const [pendingTrustAction, setPendingTrustAction] = useState<PluginCapabilityTrustAction | null>(null);
+  const [trustMessage, setTrustMessage] = useState<string | null>(null);
+  const [trustError, setTrustError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setPlugin(null);
+    setError(null);
+    setApplied(null);
+    setSelectedCapabilities([]);
+    setPendingTrustAction(null);
+    setTrustMessage(null);
+    setTrustError(null);
     void fetch(`/api/plugins/${encodeURIComponent(props.pluginId)}`)
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -67,7 +84,16 @@ export function PluginDetailView(props: Props) {
   const surfaces = od.genui?.surfaces ?? [];
   const required = od.connectors?.required ?? [];
   const optional = od.connectors?.optional ?? [];
-  const capabilities = od.capabilities ?? [];
+  const capabilities = requiredGrantableCapabilities(plugin);
+  const visibleCapabilities = new Set(capabilities);
+  const capabilitiesGranted = new Set(plugin.capabilitiesGranted ?? []);
+  const declaredGrantedCount = capabilities.filter((cap: string) => capabilitiesGranted.has(cap)).length;
+  const selectedVisibleCapabilities = selectedCapabilities.filter((cap) => visibleCapabilities.has(cap));
+  const selectedGrantedCount = selectedVisibleCapabilities.filter((cap) => capabilitiesGranted.has(cap)).length;
+  const selectedRequestedCount = selectedVisibleCapabilities.length - selectedGrantedCount;
+  const selectedGrantableCapabilities = selectedVisibleCapabilities.filter((cap) => !capabilitiesGranted.has(cap));
+  const selectedRevokableCapabilities = selectedVisibleCapabilities.filter((cap) => capabilitiesGranted.has(cap));
+  const trustPending = pendingTrustAction !== null;
   // Plan §6 Phase 2B / spec §11.6 — show a sandboxed iframe of the
   // plugin's preview entry when one is declared. The daemon serves
   // it under `/api/plugins/:id/preview` with the §9.2 CSP +
@@ -93,6 +119,46 @@ export function PluginDetailView(props: Props) {
     // applied snapshot. Inside an existing project, the ChatComposer
     // mount of PluginsSection consumes the same ApplyResult.
     navigate({ kind: 'home', view: 'home' });
+  };
+
+  const toggleCapability = (capability: string, checked: boolean) => {
+    setSelectedCapabilities((current) => (
+      checked
+        ? Array.from(new Set([...current, capability]))
+        : current.filter((entry) => entry !== capability)
+    ));
+    setTrustMessage(null);
+    setTrustError(null);
+  };
+
+  const onCapabilityAction = async (action: PluginCapabilityTrustAction) => {
+    const capabilitiesForAction =
+      action === 'grant' ? selectedGrantableCapabilities : selectedRevokableCapabilities;
+    if (capabilitiesForAction.length === 0) return;
+    setPendingTrustAction(action);
+    setTrustMessage(null);
+    setTrustError(null);
+    const outcome = await grantPluginCapabilities(
+      plugin.id,
+      capabilitiesForAction,
+      action,
+    );
+    setPendingTrustAction(null);
+    if (!outcome.ok) {
+      setTrustError(outcome.message);
+      return;
+    }
+    if (outcome.plugin) {
+      setPlugin(outcome.plugin);
+    } else {
+      setPlugin({
+        ...plugin,
+        capabilitiesGranted: outcome.capabilitiesGranted,
+      });
+    }
+    const completed = new Set(capabilitiesForAction);
+    setSelectedCapabilities((current) => current.filter((cap) => !completed.has(cap)));
+    setTrustMessage(outcome.message);
   };
 
   return (
@@ -124,13 +190,75 @@ export function PluginDetailView(props: Props) {
         {capabilities.length === 0 ? (
           <div>None declared (defaults to <code>prompt:inject</code>).</div>
         ) : (
-          <ul>
-            {capabilities.map((c: string) => (
-              <li key={c}>
-                <code>{c}</code>
-              </li>
-            ))}
-          </ul>
+          <>
+            <div className="plugin-detail__trust-toolbar" role="group" aria-label="Capability trust action">
+              <button
+                type="button"
+                className="plugin-detail__trust-action"
+                onClick={() => onCapabilityAction('grant')}
+                disabled={trustPending || selectedGrantableCapabilities.length === 0}
+              >
+                {pendingTrustAction === 'grant'
+                  ? 'Granting...'
+                  : 'Grant selected capabilities'}
+              </button>
+              <button
+                type="button"
+                className="plugin-detail__trust-action plugin-detail__trust-action--revoke"
+                onClick={() => onCapabilityAction('revoke')}
+                disabled={trustPending || selectedRevokableCapabilities.length === 0}
+              >
+                {pendingTrustAction === 'revoke'
+                  ? 'Revoking...'
+                  : 'Revoke selected capabilities'}
+              </button>
+            </div>
+            <ul className="plugin-detail__capability-list">
+              {capabilities.map((c: string) => {
+                const granted = capabilitiesGranted.has(c);
+                return (
+                  <li
+                    key={c}
+                    className="plugin-detail__capability-row"
+                    data-granted={granted}
+                    data-testid={`plugin-capability-${c}`}
+                  >
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={selectedCapabilities.includes(c)}
+                        onChange={(event) => toggleCapability(c, event.currentTarget.checked)}
+                        disabled={trustPending}
+                      />
+                      <code>{c}</code>
+                    </label>
+                    <span className="plugin-detail__capability-status">
+                      {granted ? 'Granted' : 'Requested'}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="plugin-detail__trust-summary">
+              {plugin.trust === 'restricted' ? (
+                <span>{capabilities.length - declaredGrantedCount} requested · {declaredGrantedCount} granted</span>
+              ) : (
+                <span>{plugin.trust} plugin · {declaredGrantedCount} granted</span>
+              )}
+              {selectedVisibleCapabilities.length > 0 ? (
+                <span>{selectedRequestedCount} grantable · {selectedGrantedCount} revokable</span>
+              ) : null}
+              {selectedVisibleCapabilities.length > 0 && selectedRequestedCount === 0 ? (
+                <span>Selected capabilities are already granted</span>
+              ) : null}
+            </div>
+            {trustMessage ? (
+              <div className="plugin-detail__trust-message" role="status">{trustMessage}</div>
+            ) : null}
+            {trustError ? (
+              <div className="plugin-detail__trust-error" role="alert">{trustError}</div>
+            ) : null}
+          </>
         )}
       </section>
 
@@ -141,7 +269,7 @@ export function PluginDetailView(props: Props) {
             <>
               <h3>Required</h3>
               <ul>
-                {required.map((c: { id: string; tools?: string[] }) => (
+                {required.map((c: ConnectorRef) => (
                   <li key={c.id}>
                     <code>{c.id}</code>
                     {c.tools && c.tools.length > 0 ? ` · ${c.tools.join(', ')}` : ''}
@@ -154,7 +282,7 @@ export function PluginDetailView(props: Props) {
             <>
               <h3>Optional</h3>
               <ul>
-                {optional.map((c: { id: string; tools?: string[] }) => (
+                {optional.map((c: ConnectorRef) => (
                   <li key={c.id}>
                     <code>{c.id}</code>
                     {c.tools && c.tools.length > 0 ? ` · ${c.tools.join(', ')}` : ''}
@@ -250,4 +378,53 @@ export function PluginDetailView(props: Props) {
       </footer>
     </div>
   );
+}
+
+// Mirror of the daemon capability resolver `requiredCapabilities()` in
+// `apps/daemon/src/plugins/trust.ts`. The apply gate in
+// `resolve-snapshot.ts` computes its 409 `capabilities-required` set from
+// that exact derivation, so the detail-page checklist must surface a
+// selectable row for every capability the gate can block on — manifest
+// `od.capabilities`, plus the implied `mcp:<name>`, `connector:<id>`,
+// `genui:<kind>`, and `pipeline:*` requirements. Two entries the daemon
+// resolver emits are intentionally omitted here: the implicit
+// `prompt:inject` floor (always granted for restricted installs, never a
+// 409 cause) and the `?`-suffixed optional-connector markers (not a
+// grantable capability shape). Keep this aligned with that resolver.
+function requiredGrantableCapabilities(plugin: InstalledPluginRecord): string[] {
+  const od = plugin.manifest?.od;
+  const capabilities = new Set<string>();
+
+  for (const mcp of od?.context?.mcp ?? []) {
+    const name = mcp?.name;
+    if (typeof name === 'string' && name.length > 0) {
+      capabilities.add(`mcp:${name}`);
+    }
+  }
+
+  for (const connector of od?.connectors?.required ?? []) {
+    const id = connector?.id;
+    if (typeof id === 'string' && id.length > 0) {
+      capabilities.add(`connector:${id}`);
+    }
+  }
+
+  for (const surface of od?.genui?.surfaces ?? []) {
+    const kind = surface?.kind;
+    if (typeof kind === 'string' && kind.length > 0) {
+      capabilities.add(`genui:${kind}`);
+    }
+  }
+
+  if ((od?.pipeline?.stages?.length ?? 0) > 0) {
+    capabilities.add('pipeline:*');
+  }
+
+  for (const capability of od?.capabilities ?? []) {
+    if (typeof capability === 'string' && capability.length > 0) {
+      capabilities.add(capability);
+    }
+  }
+
+  return Array.from(capabilities.values()).sort();
 }

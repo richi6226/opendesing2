@@ -9,6 +9,7 @@ import { resolveMacPaths } from "../src/mac/paths.js";
 function makeConfig(root: string, namespace: string): ToolPackConfig {
   return {
     containerized: false,
+    desktopRuntime: "electron",
     electronBuilderCliPath: "/x/electron-builder/cli.js",
     electronDistPath: "/x/electron/dist",
     electronVersion: "41.3.0",
@@ -36,6 +37,8 @@ function makeConfig(root: string, namespace: string): ToolPackConfig {
     },
     signed: false,
     silent: true,
+    tauriCliPath: "/x/tauri/main.js",
+    tauriConfigPath: join(root, "apps", "desktop", "src-tauri", "tauri.conf.json"),
     to: "dmg",
     webOutputMode: "standalone",
     workspaceRoot: root,

@@ -15,6 +15,7 @@
 import { buildSrcdoc, type SrcdocOptions } from './srcdoc';
 import { buildReactComponentSrcdoc } from './react-component';
 import { buildZip } from './zip';
+import { resolveDesktopBridge } from '../native/desktop-bridge';
 import { randomUUID } from '../utils/uuid';
 import {
   isOpenDesignHostAvailable,
@@ -617,16 +618,23 @@ export async function exportAsPdf(
   // omits allow-modals here because the native flow never calls
   // window.print(); granting it would let untrusted artifact code call
   // alert()/confirm() and stall the hidden Electron window indefinitely.
-  if (isOpenDesignHostAvailable()) {
+  // During the Tauri migration, runtimes that have no PDF bridge fall
+  // through to the browser print path below.
+  const desktopPrintPdf = resolveDesktopBridge()?.printPdf;
+  if (isOpenDesignHostAvailable() || desktopPrintPdf != null) {
     if (sandboxedPreview) {
       doc = buildSandboxedPreviewDocument(doc, title);
     }
     doc = injectParentPrintReadyCache(doc, nonce);
     try {
-      const result = await printHostPdf(doc, nonce, opts?.deck ? { deck: true } : undefined);
-      if (result.ok) return;
-      if (typeof alert !== 'undefined') {
-        alert('Print failed. Please try Export PDF again or use the browser version.');
+      if (isOpenDesignHostAvailable()) {
+        const result = await printHostPdf(doc, nonce, opts?.deck ? { deck: true } : undefined);
+        if (result.ok) return;
+        if (typeof alert !== 'undefined') {
+          alert('Print failed. Please try Export PDF again or use the browser version.');
+        }
+      } else {
+        await desktopPrintPdf!(doc, nonce);
       }
     } catch {
       if (typeof alert !== 'undefined') {

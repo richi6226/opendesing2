@@ -28,6 +28,7 @@ import {
 
 import type { ToolPackConfig } from "./config.js";
 import { copyBundledResourceTrees, linuxResources } from "./resources.js";
+import { packTauriLinux } from "./tauri.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -46,6 +47,7 @@ const CONTAINER_TOOLS_PACK_CLI_PATH = "tools/pack/bin/tools-pack.mjs";
 const INTERNAL_PACKAGES = [
   { directory: "packages/contracts", name: "@open-design/contracts" },
   { directory: "packages/registry-protocol", name: "@open-design/registry-protocol" },
+  { directory: "packages/host", name: "@open-design/host" },
   { directory: "packages/sidecar-proto", name: "@open-design/sidecar-proto" },
   { directory: "packages/sidecar", name: "@open-design/sidecar" },
   { directory: "packages/platform", name: "@open-design/platform" },
@@ -171,6 +173,7 @@ export function buildDockerArgs(
   const innerArgs = [
     `node ${CONTAINER_TOOLS_PACK_CLI_PATH} linux build`,
     `--to ${config.to}`,
+    `--desktop-runtime ${config.desktopRuntime}`,
     `--namespace ${config.namespace}`,
     "--dir /tools-pack",
   ];
@@ -372,6 +375,7 @@ async function buildWorkspaceArtifacts(config: ToolPackConfig): Promise<void> {
 
   await runPnpm(config, ["--filter", "@open-design/contracts", "build"]);
   await runPnpm(config, ["--filter", "@open-design/registry-protocol", "build"]);
+  await runPnpm(config, ["--filter", "@open-design/host", "build"]);
   await runPnpm(config, ["--filter", "@open-design/sidecar-proto", "build"]);
   await runPnpm(config, ["--filter", "@open-design/sidecar", "build"]);
   await runPnpm(config, ["--filter", "@open-design/platform", "build"]);
@@ -575,6 +579,10 @@ export type LinuxPackResult = {
 };
 
 export async function packLinux(config: ToolPackConfig): Promise<LinuxPackResult> {
+  if (config.desktopRuntime === "tauri") {
+    return await packTauriLinux(config);
+  }
+
   if (config.containerized) {
     await runBuildInContainer(config);
     const paths = resolveLinuxPaths(config);
@@ -944,19 +952,30 @@ async function waitForMarker(markerPath: string, timeoutMs: number): Promise<boo
   return false;
 }
 
-async function fetchDesktopStatus(config: ToolPackConfig): Promise<DesktopStatusSnapshot | null> {
-  try {
-    const ipc = resolveAppIpcPath({
-      contract: OPEN_DESIGN_SIDECAR_CONTRACT,
-      namespace: config.namespace,
-      app: APP_KEYS.DESKTOP,
-    });
-    const reply = await requestJsonIpc(ipc, { type: SIDECAR_MESSAGES.STATUS });
-    if (reply == null || typeof reply !== "object") return null;
-    return reply as DesktopStatusSnapshot;
-  } catch {
-    return null;
+function isLinuxDesktopStartStatusReady(config: ToolPackConfig, status: DesktopStatusSnapshot): boolean {
+  if (config.desktopRuntime !== "tauri") return true;
+  return status.state === "running" && typeof status.url === "string" && status.url.length > 0;
+}
+
+async function waitForDesktopStatus(config: ToolPackConfig, timeoutMs = 45_000): Promise<DesktopStatusSnapshot | null> {
+  const stamp = linuxDesktopStamp(config);
+  const startedAt = Date.now();
+  let lastStatus: DesktopStatusSnapshot | null = null;
+  while (Date.now() - startedAt < timeoutMs) {
+    try {
+      const status = await requestJsonIpc<DesktopStatusSnapshot>(
+        stamp.ipc,
+        { type: SIDECAR_MESSAGES.STATUS },
+        { timeoutMs: 1000 },
+      );
+      lastStatus = status;
+      if (isLinuxDesktopStartStatusReady(config, status)) return status;
+    } catch {
+      // Retry below.
+    }
+    await new Promise((resolveWait) => setTimeout(resolveWait, 200));
   }
+  return lastStatus;
 }
 
 export async function startPackedLinuxApp(config: ToolPackConfig): Promise<LinuxStartResult> {
@@ -1016,7 +1035,7 @@ export async function startPackedLinuxApp(config: ToolPackConfig): Promise<Linux
     if (!ready) {
       throw new Error(`desktop-root.json not written within 60s at ${markerPath}`);
     }
-    status = await fetchDesktopStatus(config);
+    status = await waitForDesktopStatus(config);
   } catch (error) {
     await teardownOrphanedStart(child.pid).catch(() => undefined);
     throw error;

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createTabToTracking } from '@open-design/contracts/analytics';
 import {
   isOpenDesignHostAvailable,
+  normalizeOpenDesignHostProjectImportResult,
   pickAndImportHostProject,
   type OpenDesignHostProjectImportSuccess,
 } from '@open-design/host';
@@ -15,6 +16,7 @@ import type { ConnectorDetail } from '@open-design/contracts';
 
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
+import { resolveDesktopBridge } from '../native/desktop-bridge';
 import { fetchPromptTemplate } from '../providers/registry';
 import { isStoredMediaProviderEntryPresent } from '../state/config';
 import type {
@@ -562,24 +564,30 @@ export function NewProjectPanel({
     }
   }
 
+  const desktopBridge = resolveDesktopBridge();
+  const desktopPickAndImport = desktopBridge?.pickAndImport;
+  const hasNativePickAndImport = isOpenDesignHostAvailable() || desktopPickAndImport != null;
+
   // PR #974: the host bridge does not expose raw folder paths to the
   // renderer. The desktop flow uses `pickAndImport`, which performs the
   // picker + the HMAC-gated import atomically in the main process and
   // returns host-owned project identifiers.
+  // During the Tauri migration the runtime can expose the same operation
+  // through the explicit desktop bridge before it installs the host global.
   // The web fallback continues to use the manual baseDir input —
   // browser builds have no `shell.openPath` surface so a renderer-named
   // path cannot escalate.
-  const hasHostPickAndImport = isOpenDesignHostAvailable();
-
   async function handleOpenFolder() {
-    if (hasHostPickAndImport) {
+    if (hasNativePickAndImport) {
       if (!onImportFolderResponse) return;
       setImportFolderError(null);
       setImportingFolder(true);
       try {
-        const result = await pickAndImportHostProject({
-          skillId: skillIdForTab,
-        });
+        const init = { skillId: skillIdForTab };
+        const result =
+          desktopPickAndImport == null
+            ? await pickAndImportHostProject(init)
+            : normalizeOpenDesignHostProjectImportResult(await desktopPickAndImport(init));
         if (!result) return;
         if (result.ok === true) {
           await onImportFolderResponse(result);
@@ -877,9 +885,9 @@ export function NewProjectPanel({
             </button>
           </>
         ) : null}
-        {(hasHostPickAndImport ? onImportFolderResponse : onImportFolder) ? (
+        {(hasNativePickAndImport ? onImportFolderResponse : onImportFolder) ? (
           <div className="newproj-open-folder">
-            {!hasHostPickAndImport ? (
+            {!hasNativePickAndImport ? (
               <input
                 type="text"
                 className="newproj-folder-input"
@@ -893,7 +901,7 @@ export function NewProjectPanel({
             <button
               type="button"
               className="ghost newproj-import"
-              disabled={(!hasHostPickAndImport && !baseDir.trim()) || importingFolder}
+              disabled={(!hasNativePickAndImport && !baseDir.trim()) || importingFolder}
               onClick={() => void handleOpenFolder()}
             >
               <Icon name="folder" size={13} />

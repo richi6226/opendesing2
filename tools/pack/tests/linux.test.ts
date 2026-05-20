@@ -50,6 +50,7 @@ async function pathExists(path: string): Promise<boolean> {
 function makeConfig(): ToolPackConfig {
   return {
     containerized: true,
+    desktopRuntime: "electron",
     electronBuilderCliPath: "/x/electron-builder/cli.js",
     electronDistPath: "/x/electron/dist",
     electronVersion: "41.3.0",
@@ -77,6 +78,8 @@ function makeConfig(): ToolPackConfig {
     },
     silent: true,
     signed: false,
+    tauriCliPath: "/x/tauri/main.js",
+    tauriConfigPath: "/work/apps/desktop/src-tauri/tauri.conf.json",
     to: "all",
     webOutputMode: "server",
     workspaceRoot: "/work",
@@ -146,7 +149,9 @@ describe("buildDockerArgs", () => {
     expect(last).toMatch(/chmod \+x \/tmp\/pnpm/);
     expect(last).toMatch(/\/tmp\/pnpm env use --global 24\.\d+\.\d+/);
     expect(last).toMatch(/\/tmp\/pnpm install --frozen-lockfile/);
-    expect(last).toMatch(/node tools\/pack\/bin\/tools-pack\.mjs linux build --to all --namespace default/);
+    expect(last).toMatch(
+      /node tools\/pack\/bin\/tools-pack\.mjs linux build --to all --desktop-runtime electron --namespace default/,
+    );
     expect(last).not.toMatch(/\/tmp\/pnpm tools-pack linux build/);
     expect(last).not.toMatch(/--containerized/);
   });

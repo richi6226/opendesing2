@@ -1,7 +1,7 @@
 import { cac } from "cac";
 import type { CAC } from "cac";
 
-import { resolveToolPackConfig, type ToolPackCliOptions, type ToolPackPlatform } from "./config.js";
+import { DEFAULT_DESKTOP_RUNTIME, resolveToolPackConfig, type ToolPackCliOptions, type ToolPackPlatform } from "./config.js";
 import {
   cleanupPackedMacNamespace,
   installPackedMacDmg,
@@ -26,9 +26,9 @@ import {
 } from "./win/index.js";
 import {
   cleanupPackedLinuxNamespace,
+  inspectPackedLinuxApp,
   installPackedLinuxApp,
   installPackedLinuxHeadless,
-  inspectPackedLinuxApp,
   packLinux,
   readPackedLinuxLogs,
   resolveLinuxLifecycleMode,
@@ -63,6 +63,7 @@ type CacCommand = ReturnType<CAC["command"]>;
 function addSharedOptions(command: CacCommand) {
   return command
     .option("--cache-dir <path>", "tools-pack cache directory")
+    .option("--desktop-runtime <runtime>", `desktop runtime: electron|tauri (default: ${DEFAULT_DESKTOP_RUNTIME})`)
     .option("--dir <path>", "tools-pack root directory")
     .option("--json", "print JSON")
     .option("--namespace <name>", "runtime namespace")
@@ -75,9 +76,9 @@ function addSharedOptions(command: CacCommand) {
 // config.ts. Keep these in sync: the resolver throws on any value not listed
 // here for the given platform.
 const TO_HELP_BY_PLATFORM: Record<ToolPackPlatform, string> = {
-  linux: "build target: all|appimage|dir (default: all)",
+  linux: "build target: all|appimage|dir (default: all; dir is Electron-only)",
   mac: "build target: all|app|dmg|zip (default: all)",
-  win: "build target: all|dir|nsis (default: nsis)",
+  win: "build target: all|dir|nsis (default: nsis; dir is Electron-only)",
 };
 
 function addBuildOptions(command: CacCommand, platform: ToolPackPlatform) {

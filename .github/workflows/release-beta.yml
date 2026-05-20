@@ -23,6 +23,14 @@ on:
         required: true
         type: boolean
         default: false
+      desktop_runtime:
+        description: "Desktop runtime to package. Keep electron for public beta; use tauri for migration smoke."
+        required: true
+        type: choice
+        options:
+          - electron
+          - tauri
+        default: electron
 
 permissions:
   actions: write
@@ -73,6 +81,10 @@ jobs:
           set -euo pipefail
           if [ "${{ inputs.enable_mac }}" != "true" ] && [ "${{ inputs.enable_win }}" != "true" ] && [ "${{ inputs.enable_mac_intel }}" != "true" ] && [ "${{ inputs.enable_linux }}" != "true" ]; then
             echo "release-beta requires at least one platform to be enabled" >&2
+            exit 1
+          fi
+          if [ "${{ inputs.desktop_runtime }}" = "tauri" ] && [ "${{ inputs.enable_mac_intel }}" = "true" ]; then
+            echo "release-beta desktop_runtime=tauri does not publish mac Intel artifacts yet" >&2
             exit 1
           fi
 
@@ -448,6 +460,7 @@ jobs:
             "--dir", $toolsPackDir,
             "--cache-dir", $cacheDir,
             "--namespace", "release-beta-win",
+            "--desktop-runtime", "${{ inputs.desktop_runtime }}",
             "--portable",
             "--app-version", "${{ needs.metadata.outputs.beta_version }}",
             "--to", "nsis",
@@ -466,6 +479,7 @@ jobs:
             $buildOutput = pnpm exec tools-pack win build `
               --dir $toolsPackDir `
               --namespace release-beta-win `
+              --desktop-runtime "${{ inputs.desktop_runtime }}" `
               --portable `
               --app-version "${{ needs.metadata.outputs.beta_version }}" `
               --to nsis `
@@ -495,14 +509,34 @@ jobs:
         working-directory: e2e
         env:
           OD_PACKAGED_E2E_BUILD_JSON_PATH: ${{ runner.temp }}/windows-tools-pack-build.json
-          OD_PACKAGED_E2E_WIN: "1"
+          OD_PACKAGED_E2E_DESKTOP_RUNTIME: ${{ inputs.desktop_runtime }}
           OD_PACKAGED_E2E_WIN_VERIFY_REINSTALL: "0"
           OD_PACKAGED_E2E_NAMESPACE: release-beta-win
           OD_PACKAGED_E2E_REPORT_DIR: ${{ runner.temp }}/release-report/win
           OD_PACKAGED_E2E_TOOLS_PACK_DIR: ${{ runner.temp }}/tools-pack
         run: |
           $ErrorActionPreference = "Stop"
-          pnpm exec tsx scripts/release-smoke.ts win specs/win.spec.ts
+          $desktopRuntime = "${{ inputs.desktop_runtime }}"
+          if ($desktopRuntime -eq "tauri") {
+            $env:OD_PACKAGED_E2E_WIN_TAURI = "1"
+            $spec = "specs/win-tauri.spec.ts"
+          } else {
+            $env:OD_PACKAGED_E2E_WIN = "1"
+            $spec = "specs/win.spec.ts"
+          }
+          pnpm exec tsx scripts/release-smoke.ts win $spec
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Verify beta windows Tauri smoke report evidence
+        if: ${{ inputs.desktop_runtime == 'tauri' }}
+        shell: pwsh
+        env:
+          TAURI_REPORT_DIR: ${{ runner.temp }}/release-report/win
+        run: |
+          $ErrorActionPreference = "Stop"
+          pnpm exec tsx scripts/verify-tauri-platform-gates.ts --win-report $env:TAURI_REPORT_DIR
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
@@ -573,10 +607,33 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # `--containerized` builds the AppImage inside the electronuserland/builder
-      # Docker image (glibc 2.27 baseline) so the resulting binary runs on older
-      # distros than ubuntu-latest's glibc 2.39. Docker is preinstalled on the
-      # GitHub-hosted ubuntu-latest runner, so no extra setup is required.
+      - name: Setup Rust
+        if: ${{ inputs.desktop_runtime == 'tauri' }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Tauri Linux dependencies
+        if: ${{ inputs.desktop_runtime == 'tauri' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            curl \
+            file \
+            libayatana-appindicator3-dev \
+            libfuse2 \
+            libgtk-3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            patchelf \
+            wget \
+            xvfb
+
+      # Electron keeps the existing containerized AppImage path for glibc
+      # compatibility. Tauri Linux builds run directly on the GitHub runner
+      # because the current Tauri path needs host Rust/WebKitGTK tooling and
+      # does not implement tools-pack's legacy container mode.
       - name: Build beta linux artifacts
         run: |
           set -euo pipefail
@@ -591,12 +648,15 @@ jobs:
             exec tools-pack linux build
             --dir "$tools_pack_dir"
             --namespace release-beta-linux
+            --desktop-runtime "${{ inputs.desktop_runtime }}"
             --portable
             --app-version "${{ needs.metadata.outputs.beta_version }}"
             --to appimage
-            --containerized
             --json
           )
+          if [ "${{ inputs.desktop_runtime }}" = "electron" ]; then
+            build_args+=(--containerized)
+          fi
           if build_output="$(pnpm "${build_args[@]}" 2> >(tee -a "$build_log_path" >&2))"; then
             printf '%s\n' "$build_output" | tee "$build_json_path"
             node -e 'const fs = require("node:fs"); JSON.parse(fs.readFileSync(process.argv[1], "utf8"));' "$build_json_path"
@@ -606,7 +666,29 @@ jobs:
             exit "$build_status"
           fi
 
+      - name: Smoke beta linux Tauri packaged runtime
+        if: ${{ inputs.desktop_runtime == 'tauri' }}
+        working-directory: e2e
+        env:
+          OD_PACKAGED_E2E_BUILD_JSON_PATH: ${{ runner.temp }}/release-report/linux/tools-pack.json
+          OD_PACKAGED_E2E_DESKTOP_RUNTIME: tauri
+          OD_PACKAGED_E2E_LINUX: "1"
+          OD_PACKAGED_E2E_NAMESPACE: release-beta-linux
+          OD_PACKAGED_E2E_REUSE_BUILD: "1"
+          OD_PACKAGED_E2E_REPORT_DIR: ${{ runner.temp }}/release-report/linux
+          OD_PACKAGED_E2E_TOOLS_PACK_DIR: ${{ runner.temp }}/tools-pack
+        run: |
+          set -euo pipefail
+          xvfb-run -a pnpm exec tsx scripts/release-smoke.ts linux specs/linux.spec.ts
+
+      - name: Verify beta linux Tauri smoke report evidence
+        if: ${{ inputs.desktop_runtime == 'tauri' }}
+        run: |
+          set -euo pipefail
+          pnpm exec tsx scripts/verify-tauri-platform-gates.ts --linux-report "$RUNNER_TEMP/release-report/linux"
+
       - name: Smoke beta linux AppImage runtime
+        if: ${{ inputs.desktop_runtime == 'electron' }}
         working-directory: e2e
         env:
           OD_PACKAGED_E2E_LINUX_APPIMAGE: "1"
@@ -632,8 +714,16 @@ jobs:
           sudo apt-get install -y xvfb 2>&1 | tee "$report_dir/apt-get-install-xvfb.log"
           xvfb-run -a pnpm test specs/linux.spec.ts 2>&1 | tee "$report_dir/vitest.log"
 
+      - name: Upload linux Tauri e2e spec report
+        if: ${{ always() && inputs.desktop_runtime == 'tauri' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: open-design-beta-linux-tauri-e2e-report
+          path: ${{ runner.temp }}/release-report/linux
+          if-no-files-found: warn
+
       - name: Upload linux e2e spec report
-        if: ${{ always() }}
+        if: ${{ always() && inputs.desktop_runtime == 'electron' }}
         uses: actions/upload-artifact@v7
         with:
           name: open-design-beta-linux-e2e-report

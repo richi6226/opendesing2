@@ -58,6 +58,7 @@ import {
   isOpenDesignHostAvailable,
   openHostExternalUrl,
 } from '@open-design/host';
+import { resolveDesktopBridge } from '../native/desktop-bridge';
 
 export const DEFAULT_DEPLOY_PROVIDER_ID = 'vercel-self';
 export const CLOUDFLARE_PAGES_PROVIDER_ID = 'cloudflare-pages';
@@ -749,6 +750,14 @@ export async function openExternalUrl(url: string): Promise<boolean> {
     const opened = await openHostExternalUrl(url);
     if (opened.ok) return true;
   }
+  const openExternal = resolveDesktopBridge()?.openExternal;
+  if (openExternal != null) {
+    try {
+      if (await openExternal(url)) return true;
+    } catch {
+      // Fall through to daemon/current-tab fallback below.
+    }
+  }
   try {
     const resp = await fetch('/api/system/open-external', {
       method: 'POST',
@@ -781,7 +790,8 @@ async function decodeConnectorError(resp: Response): Promise<string> {
 
 export async function connectConnector(connectorId: string): Promise<ConnectorActionResult> {
   let authWindow: Window | null = null;
-  const useExternalBrowser = isOpenDesignHostAvailable();
+  const openExternal = resolveDesktopBridge()?.openExternal;
+  const useExternalBrowser = isOpenDesignHostAvailable() || typeof openExternal === 'function';
   try {
     if (!useExternalBrowser) {
       authWindow = window.open('about:blank', '_blank');
@@ -810,8 +820,10 @@ export async function connectConnector(connectorId: string): Promise<ConnectorAc
     const json = (await resp.json()) as ConnectorConnectResponse;
     if (json.auth?.kind === 'redirect_required' && json.auth.redirectUrl) {
       if (useExternalBrowser) {
-        const opened = await openHostExternalUrl(json.auth.redirectUrl);
-        if (!opened.ok) {
+        const opened = isOpenDesignHostAvailable()
+          ? (await openHostExternalUrl(json.auth.redirectUrl)).ok
+          : await openExternal!(json.auth.redirectUrl);
+        if (!opened) {
           return {
             connector: json.connector ?? null,
             auth: json.auth,

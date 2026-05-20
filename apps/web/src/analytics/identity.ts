@@ -7,6 +7,8 @@
 import type { AnalyticsClientType } from '@open-design/contracts/analytics';
 import { detectOpenDesignHostClientType } from '@open-design/host';
 
+import { hasDesktopBridge } from '../native/desktop-bridge';
+
 const ANONYMOUS_ID_KEY = 'open-design:analytics.anonymous_id';
 const SESSION_ID_KEY = 'open-design:analytics.session_id';
 
@@ -58,7 +60,10 @@ export function getSessionId(): string {
 // Falls back to 'web' when the host bridge isn't present.
 export function detectClientType(): AnalyticsClientType {
   if (typeof window === 'undefined') return 'web';
-  return detectOpenDesignHostClientType();
+  const hostClientType = detectOpenDesignHostClientType();
+  if (hostClientType === 'desktop') return 'desktop';
+  if (hasDesktopBridge()) return 'desktop';
+  return 'web';
 }
 
 // Read the launch_source for app_launch. Best-effort: PerformanceNavigation

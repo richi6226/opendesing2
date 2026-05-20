@@ -1,12 +1,14 @@
 // @vitest-environment node
 
 import { execFile } from 'node:child_process';
-import { stat } from 'node:fs/promises';
+import { mkdir, readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { describe, expect, test } from 'vitest';
+
+import { createPackagedSmokeReport } from '@/vitest/packaged-report';
 
 import {
   PACKAGED_APP_KEYS,
@@ -21,11 +23,17 @@ const e2eRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const workspaceRoot = dirname(e2eRoot);
 const toolsPackDir = resolveFromWorkspace(process.env.OD_PACKAGED_E2E_TOOLS_PACK_DIR ?? '.tmp/tools-pack');
 const namespace = process.env.OD_PACKAGED_E2E_NAMESPACE ?? 'ci-pr-linux';
+const desktopRuntime = process.env.OD_PACKAGED_E2E_DESKTOP_RUNTIME;
+const desktopRuntimeArgs = desktopRuntime == null || desktopRuntime.length === 0 ? [] : ['--desktop-runtime', desktopRuntime];
 const toolsPackBin = join(workspaceRoot, 'tools', 'pack', 'bin', 'tools-pack.mjs');
+const outputNamespaceRoot = join(toolsPackDir, 'out', 'linux', 'namespaces', namespace);
 const screenshotPath = resolveFromWorkspace(
   process.env.OD_PACKAGED_E2E_SCREENSHOT_PATH ?? join(toolsPackDir, 'screenshots', `${namespace}.png`),
 );
 const healthExpression = "fetch('/api/health').then(async response => ({ health: await response.json(), href: location.href, status: response.status, title: document.title }))";
+const linuxTauriSmokeTimeoutMs = Number(process.env.OD_PACKAGED_E2E_LINUX_TAURI_TIMEOUT_MS ?? 30 * 60_000);
+const shouldRunPackagedLinuxTauriSmoke = process.platform === 'linux' && process.env.OD_PACKAGED_E2E_LINUX === '1';
+const linuxTauriDescribe = shouldRunPackagedLinuxTauriSmoke ? describe : describe.skip;
 const shouldRunLinuxHeadlessSmoke =
   process.platform === 'linux' && process.env.OD_PACKAGED_E2E_LINUX_HEADLESS === '1';
 const linuxHeadlessDescribe = shouldRunLinuxHeadlessSmoke ? describe : describe.skip;
@@ -35,6 +43,14 @@ const linuxAppImageDescribe = shouldRunLinuxAppImageSmoke ? describe : describe.
 
 const runtimeNamespaceRoot = join(toolsPackDir, 'runtime', 'linux', 'namespaces', namespace);
 const userHome = linuxUserHome();
+
+type LinuxPackResult = {
+  appImagePath: string | null;
+  outputRoot: string;
+  resourceRoot: string;
+  runtimeNamespaceRoot: string;
+  to: string;
+};
 
 type LinuxHeadlessInstallResult = {
   launcherPath: string;
@@ -133,6 +149,183 @@ type HealthEvalValue = {
   status: number;
   title: string;
 };
+
+type SmokeTiming = {
+  durationMs: number;
+  step: string;
+};
+
+linuxTauriDescribe('packaged linux Tauri runtime smoke', () => {
+  let installed = false;
+  let started = false;
+  let headlessStarted = false;
+
+  test('builds AppImage, installs, starts, inspects, stops, and keeps headless working', async () => {
+    if (desktopRuntime !== 'tauri') {
+      throw new Error('OD_PACKAGED_E2E_DESKTOP_RUNTIME=tauri is required for the packaged linux Tauri smoke');
+    }
+    const report = await createPackagedSmokeReport('linux');
+    const timings: SmokeTiming[] = [];
+    let passed = false;
+    try {
+      await measureSmokeStep(timings, 'pre-clean uninstall', async () => {
+        await runToolsPackJson<LinuxAppImageUninstallResult>('uninstall').catch(() => null);
+      });
+
+      const build = await measureSmokeStep(timings, process.env.OD_PACKAGED_E2E_REUSE_BUILD === '1' ? 'load build json' : 'build appimage', async () =>
+        process.env.OD_PACKAGED_E2E_REUSE_BUILD === '1'
+          ? readBuildJson<LinuxPackResult>()
+          : runToolsPackJson<LinuxPackResult>('build', ['--to', 'appimage']),
+      );
+      expect(build.to).toBe('appimage');
+      expect(build.appImagePath).toEqual(expect.any(String));
+      expectPathInside(build.outputRoot, join(outputNamespaceRoot, 'builder'));
+      expectPathInside(build.resourceRoot, join(outputNamespaceRoot, 'resources', 'open-design'));
+      expectPathInside(build.runtimeNamespaceRoot, runtimeNamespaceRoot);
+      expect(await fileSizeBytes(build.appImagePath!)).toBeGreaterThan(0);
+
+      const install = await measureSmokeStep(timings, 'install appimage', async () =>
+        runToolsPackJson<LinuxAppImageInstallResult>('install'),
+      );
+      installed = true;
+      expect(install.namespace).toBe(namespace);
+      expect(install.appImagePath).toMatch(/\.AppImage$/);
+      expect(await fileSizeBytes(install.appImagePath)).toBeGreaterThan(0);
+
+      const start = await measureSmokeStep(timings, 'start appimage', async () =>
+        runToolsPackJson<LinuxAppImageStartResult>('start'),
+      );
+      started = true;
+      expect(start.namespace).toBe(namespace);
+      expect(start.source).toBe('installed');
+      expect(start.appImagePath).toBe(install.appImagePath);
+      expect(start.executablePath).toBe(install.appImagePath);
+      expectPathInside(start.logPath, join(runtimeNamespaceRoot, 'logs', 'desktop'));
+      expect(start.pid).toBeGreaterThan(0);
+      if (start.status != null) {
+        expect(start.status.state).toBe('running');
+        expect(start.status.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/?$/);
+      }
+
+      const inspect = await measureSmokeStep(timings, 'wait healthy inspect eval', async () =>
+        waitForHealthyLinuxDesktop('packaged linux Tauri runtime did not become healthy'),
+      );
+      expect(inspect.status?.state).toBe('running');
+      expect(inspect.status?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/?$/);
+      const value = assertHealthEvalValue(inspect.eval?.value);
+      expect(value.href).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/?$/);
+      expect(value.status).toBe(200);
+      expect(value.health.ok).toBe(true);
+      expect(value.health.version).toEqual(expect.any(String));
+
+      await mkdir(dirname(screenshotPath), { recursive: true });
+      const screenshot = await measureSmokeStep(timings, 'inspect screenshot', async () =>
+        runToolsPackJson<LinuxInspectResult>('inspect', ['--path', screenshotPath]),
+      );
+      expect(screenshot.screenshot?.path).toBe(screenshotPath);
+      expect(await fileSizeBytes(screenshotPath)).toBeGreaterThan(0);
+      await report.saveScreenshot(screenshotPath);
+
+      const logs = await measureSmokeStep(timings, 'logs', async () => runToolsPackJson<LogsResult>('logs'));
+      assertLogPathsAndContent(logs);
+
+      const stop = await measureSmokeStep(timings, 'stop appimage', async () =>
+        runToolsPackJson<LinuxStopResult>('stop'),
+      );
+      started = false;
+      expect(stop.namespace).toBe(namespace);
+      expect(stop.status).not.toBe('partial');
+      expect(stop.remainingPids).toEqual([]);
+
+      const headlessInstall = await measureSmokeStep(timings, 'install headless', async () =>
+        runToolsPackJson<LinuxHeadlessInstallResult>('install', ['--headless']),
+      );
+      expect(headlessInstall.namespace).toBe(namespace);
+      expect(headlessInstall.launcherPath).toContain(namespace);
+
+      const headlessStart = await measureSmokeStep(timings, 'start headless', async () =>
+        runToolsPackJson<LinuxHeadlessStartResult>('start', ['--headless']),
+      );
+      headlessStarted = true;
+      expect(headlessStart.namespace).toBe(namespace);
+      expect(headlessStart.pid).toBeGreaterThan(0);
+      expect(headlessStart.status.namespace).toBe(namespace);
+      expect(headlessStart.status.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/?$/);
+      expectPathInside(headlessStart.logPath, join(runtimeNamespaceRoot, 'logs', 'desktop'));
+
+      const headlessStop = await measureSmokeStep(timings, 'stop headless', async () =>
+        runToolsPackJson<LinuxStopResult>('stop', ['--headless']),
+      );
+      headlessStarted = false;
+      expect(headlessStop.namespace).toBe(namespace);
+      expect(headlessStop.status).not.toBe('partial');
+      expect(headlessStop.remainingPids).toEqual([]);
+
+      const uninstall = await measureSmokeStep(timings, 'uninstall appimage', async () =>
+        runToolsPackJson<LinuxAppImageUninstallResult>('uninstall'),
+      );
+      installed = false;
+      expect(uninstall.namespace).toBe(namespace);
+      expectLinuxRemovedStatus('AppImage', uninstall.removed.appImage);
+      expectLinuxRemovedStatus('desktop file', uninstall.removed.desktop);
+      expectLinuxRemovedStatus('icon', uninstall.removed.icon);
+
+      await report.saveSummary({
+        build,
+        headless: {
+          install: headlessInstall,
+          start: headlessStart,
+          stop: headlessStop,
+        },
+        health: value,
+        install,
+        logs: summarizeLogs(logs),
+        namespace,
+        screenshot: report.screenshotRelpath,
+        start: {
+          executablePath: start.executablePath,
+          logPath: start.logPath,
+          pid: start.pid,
+          source: start.source,
+          status: start.status,
+        },
+        stop,
+        timings,
+        uninstall,
+      });
+      passed = true;
+    } finally {
+      if (!passed) {
+        await printPackagedLogs().catch((error: unknown) => {
+          console.error('failed to read packaged linux logs after failure', error);
+        });
+      }
+
+      if (headlessStarted) {
+        await runToolsPackJson<LinuxStopResult>('stop', ['--headless']).catch((error: unknown) => {
+          console.error('failed to stop packaged linux headless app during cleanup', error);
+        });
+        headlessStarted = false;
+      }
+
+      if (started) {
+        await runToolsPackJson<LinuxStopResult>('stop').catch((error: unknown) => {
+          console.error('failed to stop packaged linux app during cleanup', error);
+        });
+        started = false;
+      }
+
+      if (installed) {
+        await runToolsPackJson<LinuxAppImageUninstallResult>('uninstall').catch((error: unknown) => {
+          console.error('failed to uninstall packaged linux app during cleanup', error);
+        });
+        installed = false;
+      }
+
+      printSmokeTimings(timings);
+    }
+  }, linuxTauriSmokeTimeoutMs);
+});
 
 linuxHeadlessDescribe('packaged linux headless runtime smoke', () => {
   let installed = false;
@@ -283,6 +476,7 @@ async function runToolsPackJson<T>(action: string, extraArgs: string[] = []): Pr
     toolsPackDir,
     '--namespace',
     namespace,
+    ...desktopRuntimeArgs,
     '--json',
     ...extraArgs,
   ];
@@ -311,7 +505,39 @@ async function runToolsPackJson<T>(action: string, extraArgs: string[] = []): Pr
   }
 }
 
-async function waitForHealthyAppImageDesktop(): Promise<LinuxInspectResult> {
+async function readBuildJson<T>(): Promise<T> {
+  const path = process.env.OD_PACKAGED_E2E_BUILD_JSON_PATH;
+  if (path == null || path.length === 0) {
+    throw new Error('OD_PACKAGED_E2E_BUILD_JSON_PATH is required when OD_PACKAGED_E2E_REUSE_BUILD=1');
+  }
+  try {
+    return JSON.parse(await readFile(resolveFromWorkspace(path), 'utf8')) as T;
+  } catch (error) {
+    throw new Error(`failed to read tools-pack build JSON at ${path}: ${formatUnknown(error)}`);
+  }
+}
+
+async function measureSmokeStep<T>(timings: SmokeTiming[], step: string, run: () => Promise<T>): Promise<T> {
+  const startedAt = Date.now();
+  try {
+    return await run();
+  } finally {
+    timings.push({ durationMs: Date.now() - startedAt, step });
+  }
+}
+
+function printSmokeTimings(timings: SmokeTiming[]): void {
+  const totalMs = timings.reduce((sum, timing) => sum + timing.durationMs, 0);
+  console.info(
+    [
+      '[linux smoke timings]',
+      ...timings.map((timing) => `${timing.step}: ${Math.round(timing.durationMs / 100) / 10}s`),
+      `measured total: ${Math.round(totalMs / 100) / 10}s`,
+    ].join('\n'),
+  );
+}
+
+async function waitForHealthyLinuxDesktop(timeoutMessage: string): Promise<LinuxInspectResult> {
   const timeoutMs = 90_000;
   const startedAt = Date.now();
   let lastResult: unknown = null;
@@ -332,7 +558,11 @@ async function waitForHealthyAppImageDesktop(): Promise<LinuxInspectResult> {
     await delay(1000);
   }
 
-  throw new Error(`packaged linux AppImage runtime did not become healthy: ${formatUnknown(lastResult)}`);
+  throw new Error(`${timeoutMessage}: ${formatUnknown(lastResult)}`);
+}
+
+async function waitForHealthyAppImageDesktop(): Promise<LinuxInspectResult> {
+  return waitForHealthyLinuxDesktop('packaged linux AppImage runtime did not become healthy');
 }
 
 function assertLogPathsAndContent(result: LogsResult): void {
@@ -351,6 +581,18 @@ function assertLogPathsAndContent(result: LogsResult): void {
   expect(combined).not.toMatch(/ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING/);
   expect(combined).not.toMatch(/packaged runtime failed/i);
   expect(combined).not.toMatch(/standalone Next\.js server exited/i);
+}
+
+function summarizeLogs(result: LogsResult): Record<string, { lineCount: number; logPath: string }> {
+  return Object.fromEntries(
+    Object.entries(result.logs).map(([app, entry]) => [
+      app,
+      {
+        lineCount: entry.lines.length,
+        logPath: entry.logPath,
+      },
+    ]),
+  );
 }
 
 async function printPackagedLogs(): Promise<void> {
